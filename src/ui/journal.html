@@ -152,9 +152,9 @@
                 <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                 <span class="btn-lbl">Copy AI</span>
               </button>
-              <button class="icon-btn" id="r-export-md" type="button" title="Download this chat as Markdown (.md)">
+              <button class="icon-btn" id="r-export" type="button" title="Export or share this chat">
                 <svg viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-                <span class="btn-lbl">.md</span>
+                <span class="btn-lbl">Export</span>
               </button>
               <button class="icon-btn danger" id="r-delete" type="button" title="Delete this chat">
                 <svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg>
@@ -381,6 +381,58 @@
       </div>
       <div class="backup-line" id="last-backup-line">No JSON backup saved yet</div>
       <div class="modal-msg" id="export-msg"></div>
+    </form>
+  </dialog>
+
+  <!-- Single-Chat Export Modal (keepsake / text / markdown / json) -->
+  <dialog class="modal" id="modal-chat-export">
+    <form method="dialog" class="modal-card">
+      <div class="modal-head">
+        <h3>Export this chat</h3>
+        <button class="icon-btn" value="close" aria-label="Close">✕</button>
+      </div>
+      <p class="modal-desc" id="ce-sub"></p>
+
+      <div class="ce-options">
+        <div class="ce-names">
+          <label class="ce-field" for="ce-my-name">
+            <span>Your name</span>
+            <input type="text" id="ce-my-name" placeholder="You" maxlength="40" autocomplete="off" />
+          </label>
+          <label class="ce-field" for="ce-their-name">
+            <span>Their name</span>
+            <input type="text" id="ce-their-name" placeholder="Stranger" maxlength="40" autocomplete="off" />
+          </label>
+        </div>
+        <label class="ce-check" for="ce-include-notes">
+          <input type="checkbox" id="ce-include-notes" />
+          <span>Include my private notes &amp; tags</span>
+        </label>
+      </div>
+
+      <div class="modal-grid">
+        <button type="button" class="action-card featured" id="ce-html">
+          <b>Shareable HTML Keepsake (.html)</b>
+          <span>Self-contained chat replay with bubbles, replies &amp; reactions — opens on any phone or browser</span>
+        </button>
+        <button type="button" class="action-card" id="ce-copy-txt">
+          <b>Copy Clean Text</b>
+          <span>Copy readable transcript to clipboard for DMs</span>
+        </button>
+        <button type="button" class="action-card" id="ce-txt">
+          <b>Plain Text (.txt)</b>
+          <span>Clean readable transcript file</span>
+        </button>
+        <button type="button" class="action-card" id="ce-md">
+          <b>Markdown (.md)</b>
+          <span>Obsidian / Notion note with frontmatter &amp; highlights</span>
+        </button>
+        <button type="button" class="action-card" id="ce-json">
+          <b>Single-Chat JSON (.json)</b>
+          <span>Lossless backup of just this chat (re-importable)</span>
+        </button>
+      </div>
+      <div class="modal-msg" id="ce-msg"></div>
     </form>
   </dialog>
 

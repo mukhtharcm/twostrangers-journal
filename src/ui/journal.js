@@ -6,6 +6,9 @@ import {
 } from "../shared/countries.js";
 import {
   chatToMarkdown,
+  chatToHtml,
+  chatToText,
+  chatToSingleJson,
   chatsToMarkdownBundle,
   chatsToJson,
   chatsToCsv,
@@ -104,7 +107,7 @@ const rCountry = el("r-country");
 const rSub = el("r-sub");
 const rStar = el("r-star");
 const rCopyAi = el("r-copy-ai");
-const rExportMd = el("r-export-md");
+const rExport = el("r-export");
 const rDelete = el("r-delete");
 const rSaveBadge = el("r-save-badge");
 const chatJournalDetails = el("chat-journal");
@@ -115,6 +118,12 @@ const rTags = el("r-tags");
 const rTagInput = el("r-tag-input");
 const rTranscript = el("r-transcript");
 const modalExport = el("modal-export");
+const modalChatExport = el("modal-chat-export");
+const ceSub = el("ce-sub");
+const ceMyName = el("ce-my-name");
+const ceTheirName = el("ce-their-name");
+const ceIncludeNotes = el("ce-include-notes");
+const ceMsg = el("ce-msg");
 const modalSettings = el("modal-settings");
 const exportScopeText = el("export-scope-text");
 const exportMsg = el("export-msg");
@@ -1593,15 +1602,129 @@ rCopyAi.addEventListener("click", async () => {
   }
 });
 
-rExportMd.addEventListener("click", () => {
+/* ---- Single-chat export ---- */
+
+// Their name starts blank on every open; the owner's is remembered for the session.
+let lastExportMyName = "";
+
+rExport.addEventListener("click", () => {
   const chat = getSelectedChat();
   if (!chat) return;
-  const md = chatToMarkdown(chat, true);
-  const name = makeSafeFilename(
-    `${formatIsoDate(chat.startedAt)}-${getCountryName(chat.country)}-${chat.title || chat.pairId}`,
-    "md"
+  const countryName = getCountryName(chat.country);
+  const flag = getFlagEmoji(chat.country);
+  const bits = [
+    flag,
+    countryName,
+    `${chat.totalMsgCount || 0} messages`,
+    formatDateTime(chat.startedAt)
+  ];
+  ceSub.textContent = bits.filter(Boolean).join(" · ");
+  ceMyName.value = lastExportMyName;
+  ceTheirName.value = "";
+  ceTheirName.placeholder = `Stranger (${countryName})`;
+  ceIncludeNotes.checked = false;
+  ceMsg.textContent = "";
+  modalChatExport.showModal();
+});
+
+/* ---- Single-chat export actions ---- */
+
+function currentExportOpts() {
+  const myName = ceMyName.value.trim();
+  lastExportMyName = myName;
+  return {
+    myName,
+    theirName: ceTheirName.value.trim(),
+    includeNotes: ceIncludeNotes.checked === true
+  };
+}
+
+function exportFilename(chat, theirName, ext) {
+  return makeSafeFilename(
+    `${formatIsoDate(chat.startedAt)}-${getCountryName(chat.country)}-${theirName || chat.title || chat.pairId}`,
+    ext
   );
+}
+
+el("ce-html").addEventListener("click", () => {
+  const chat = getSelectedChat();
+  if (!chat) return;
+  const opts = currentExportOpts();
+  const html = chatToHtml(chat, {
+    myName: opts.myName,
+    theirName: opts.theirName,
+    includeNotes: opts.includeNotes,
+    includeHighlights: true
+  });
+  const name = exportFilename(chat, opts.theirName, "html");
+  downloadFile(html, name, "text/html;charset=utf-8");
+  ceMsg.textContent = `Saved ${name}`;
+  showToast(`Saved ${name}`);
+});
+
+el("ce-copy-txt").addEventListener("click", async () => {
+  const chat = getSelectedChat();
+  if (!chat) return;
+  const opts = currentExportOpts();
+  try {
+    await navigator.clipboard.writeText(
+      chatToText(chat, {
+        myName: opts.myName,
+        theirName: opts.theirName,
+        includeNotes: opts.includeNotes,
+        includeTimestamps: true
+      })
+    );
+    ceMsg.textContent = "Copied clean text to clipboard";
+    showToast("Copied clean text");
+  } catch {
+    ceMsg.textContent = "Could not copy to clipboard";
+    showToast("Could not copy to clipboard");
+  }
+});
+
+el("ce-txt").addEventListener("click", () => {
+  const chat = getSelectedChat();
+  if (!chat) return;
+  const opts = currentExportOpts();
+  const txt = chatToText(chat, {
+    myName: opts.myName,
+    theirName: opts.theirName,
+    includeNotes: opts.includeNotes,
+    includeTimestamps: true
+  });
+  const name = exportFilename(chat, opts.theirName, "txt");
+  downloadFile(txt, name, "text/plain;charset=utf-8");
+  ceMsg.textContent = `Saved ${name}`;
+  showToast(`Saved ${name}`);
+});
+
+el("ce-md").addEventListener("click", () => {
+  const chat = getSelectedChat();
+  if (!chat) return;
+  const opts = currentExportOpts();
+  const md = chatToMarkdown(chat, true, {
+    myName: opts.myName,
+    theirName: opts.theirName,
+    includeNotes: opts.includeNotes
+  });
+  const name = exportFilename(chat, opts.theirName, "md");
   downloadFile(md, name, "text/markdown;charset=utf-8");
+  ceMsg.textContent = `Saved ${name}`;
+  showToast(`Saved ${name}`);
+});
+
+el("ce-json").addEventListener("click", () => {
+  const chat = getSelectedChat();
+  if (!chat) return;
+  const opts = currentExportOpts();
+  const json = chatToSingleJson(
+    chat,
+    opts.includeNotes ? state.countryNotes[chat.country] || null : null
+  );
+  const name = exportFilename(chat, opts.theirName, "json");
+  downloadFile(json, name, "application/json;charset=utf-8");
+  ceMsg.textContent = `Saved ${name}`;
   showToast(`Saved ${name}`);
 });
 
@@ -1953,7 +2076,7 @@ el("set-clear-all").addEventListener("click", async () => {
 });
 
 // Close dialogs on backdrop click
-for (const dlg of [modalExport, modalSettings]) {
+for (const dlg of [modalExport, modalSettings, modalChatExport]) {
   dlg.addEventListener("click", (e) => {
     if (e.target === dlg) dlg.close();
   });
