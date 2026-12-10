@@ -78,6 +78,8 @@ const rCopyAi = el("r-copy-ai");
 const rExportMd = el("r-export-md");
 const rDelete = el("r-delete");
 const rSaveBadge = el("r-save-badge");
+const chatJournalDetails = el("chat-journal");
+const rJournalSummary = el("r-journal-summary");
 const rTitle = el("r-title");
 const rNotes = el("r-notes");
 const rTags = el("r-tags");
@@ -488,7 +490,21 @@ function renderReader(syncInputs = false) {
     rTitle.value = chat.title || "";
     rNotes.value = chat.notes || "";
     rSaveBadge.textContent = "";
+    const hasMeta = Boolean(chat.title?.trim() || chat.notes?.trim() || (chat.tags && chat.tags.length));
+    // On narrow Side Panel, collapse empty notes drawer so the transcript gets maximum space
+    if (window.innerWidth < 960) {
+      chatJournalDetails.open = hasMeta;
+    } else {
+      chatJournalDetails.open = true;
+    }
   }
+
+  const metaBits = [];
+  if (chat.notes?.trim()) metaBits.push("note");
+  if (chat.tags?.length) metaBits.push(`${chat.tags.length} tag${chat.tags.length === 1 ? "" : "s"}`);
+  rJournalSummary.textContent = metaBits.length
+    ? `Journal Notes & Tags · ${metaBits.join(", ")}`
+    : "Journal Notes & Tags";
 
   // Tags
   rTags.innerHTML = "";
@@ -529,10 +545,30 @@ function renderReader(syncInputs = false) {
     return;
   }
 
-  for (const ev of events) {
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
     if (ev.kind === "msg") {
+      const prev = events[i - 1];
+      const next = events[i + 1];
+      const samePrev =
+        prev?.kind === "msg" &&
+        prev.sender === ev.sender &&
+        (!ev.ts || !prev.ts || ev.ts - prev.ts <= 120000);
+      const sameNext =
+        next?.kind === "msg" &&
+        next.sender === ev.sender &&
+        (!ev.ts || !next.ts || next.ts - ev.ts <= 120000) &&
+        formatTime(ev.ts) === formatTime(next.ts);
+
       const row = document.createElement("div");
-      row.className = `msg-row${ev.sender === "me" ? " me" : ""}`;
+      const burstCls = samePrev && sameNext
+        ? " burst-mid"
+        : samePrev
+          ? " burst-end"
+          : sameNext
+            ? " burst-start"
+            : "";
+      row.className = `msg-row${ev.sender === "me" ? " me" : ""}${burstCls}`;
 
       const bubble = document.createElement("div");
       bubble.className = "bubble";
@@ -560,26 +596,29 @@ function renderReader(syncInputs = false) {
       bubble.appendChild(body);
       row.appendChild(bubble);
 
-      const meta = document.createElement("div");
-      meta.className = "msg-meta";
-      if (ev.ts) {
-        const tsSpan = document.createElement("span");
-        tsSpan.textContent = formatTime(ev.ts);
-        meta.appendChild(tsSpan);
-      }
       const reactList = [];
       if (ev.reactions?.me) reactList.push(ev.reactions.me);
       if (ev.reactions?.them && ev.reactions.them !== ev.reactions?.me) {
         reactList.push(ev.reactions.them);
       }
-      if (reactList.length) {
-        const rb = document.createElement("span");
-        rb.className = "react-badge";
-        const bothSame = ev.reactions?.me && ev.reactions.me === ev.reactions?.them;
-        rb.textContent = bothSame ? `${ev.reactions.me} 2` : reactList.join(" ");
-        meta.appendChild(rb);
+      const showTime = Boolean(ev.ts && !sameNext);
+      if (showTime || reactList.length) {
+        const meta = document.createElement("div");
+        meta.className = "msg-meta";
+        if (showTime) {
+          const tsSpan = document.createElement("span");
+          tsSpan.textContent = formatTime(ev.ts);
+          meta.appendChild(tsSpan);
+        }
+        if (reactList.length) {
+          const rb = document.createElement("span");
+          rb.className = "react-badge";
+          const bothSame = ev.reactions?.me && ev.reactions.me === ev.reactions?.them;
+          rb.textContent = bothSame ? `${ev.reactions.me} 2` : reactList.join(" ");
+          meta.appendChild(rb);
+        }
+        row.appendChild(meta);
       }
-      row.appendChild(meta);
 
       rTranscript.appendChild(row);
     } else if (ev.kind === "question") {
