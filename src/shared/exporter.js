@@ -65,7 +65,8 @@ function formatTranscriptLines(chat) {
       if (ev.reactions?.me) reacts.push(`You: ${ev.reactions.me}`);
       if (ev.reactions?.them) reacts.push(`Them: ${ev.reactions.them}`);
       const reactSuffix = reacts.length ? `  _(${reacts.join(", ")})_` : "";
-      lines.push(`${t}${who}: ${ev.text}${reactSuffix}`);
+      const starSuffix = ev.highlighted ? " ⭐" : "";
+      lines.push(`${t}${who}: ${ev.text}${reactSuffix}${starSuffix}`);
     } else if (ev.kind === "question") {
       lines.push(`${t}> ❓ **Question:** ${ev.text}`);
     } else if (ev.kind === "game") {
@@ -118,6 +119,20 @@ export function chatToMarkdown(chat, includeFrontmatter = true) {
 
   if (chat.notes && chat.notes.trim()) {
     out.push("## Notes & Takeaways", "", chat.notes.trim(), "");
+  }
+
+  // Pulled straight into the top of the note so the best lines survive any export trimming.
+  const highlighted = (chat.events || []).filter((ev) => ev.kind === "msg" && ev.highlighted);
+  if (highlighted.length) {
+    out.push("## ✨ Highlighted Quotes", "");
+    for (const ev of highlighted) {
+      const text = String(ev.text || "")
+        .replace(/\s+/g, " ")
+        .trim();
+      out.push(`> "${text}" — ${ev.sender === "me" ? "You" : "Stranger"}`);
+      out.push("");
+    }
+    out.push("");
   }
 
   out.push("## Transcript", "");

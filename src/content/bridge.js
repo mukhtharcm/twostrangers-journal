@@ -42,11 +42,20 @@
     notes: "",
     tags: [],
     ended: false,
+    glance: null,
     disconnected: false,
-    settings: { enabled: true, saveMode: "any", showHud: true }
+    settings: { enabled: true, saveMode: "any", showHud: true, openers: [] }
   };
 
+  // Fallback openers so the popover still works before settings load / on old installs.
+  const FALLBACK_OPENERS = [
+    "Hi!\n\nwhat's the craziest thing you've done?",
+    "Hey! What's a local dish everyone in your country loves?",
+    "What's something about daily life where you live that surprises outsiders?"
+  ];
+
   let popoverOpen = false;
+  let openersOpen = false;
   let saveDebounce = null;
   let pendingMetaFlush = null;
   let eventQueue = Promise.resolve();
@@ -54,6 +63,12 @@
   let hostEl = null;
   let els = null;
   let alive = true;
+  let headerMq = null;
+
+  // Keep the pill compact when the page crosses the 1120px header breakpoint.
+  function onHeaderResize() {
+    if (alive) renderHud(false);
+  }
 
   function bufferForRecovery(entry) {
     try {
@@ -246,6 +261,7 @@
       ctx.activeCountry = payload.c || "XX";
       ctx.activeChatId = makeChatId(ctx.sessionKey, payload.i);
       popoverOpen = false;
+      openersOpen = false;
     } else if (dir === "out" && (payload.t === "next" || payload.t === "report")) {
       flushPendingMeta();
       if (typeof payload.near === "boolean") ctx.nearMode = payload.near;
@@ -255,6 +271,7 @@
       ctx.activePairId = null;
       ctx.activeChatId = null;
       popoverOpen = false;
+      openersOpen = false;
       dispatchWsEvent({ dir, ts, payload }, snapCtx);
       return;
     }
@@ -270,6 +287,7 @@
     if (!alive) return;
     if (msg?.type === "SETTINGS_UPDATED" && msg.settings) {
       hudState.settings = msg.settings;
+      renderOpeners();
       renderHud(false);
     } else if (msg?.type === "CHAT_UPDATED" && msg.chat && msg.chat.id === hudState.chatId) {
       const focused =
@@ -291,6 +309,7 @@
     clearTimeout(saveDebounce);
     window.removeEventListener("message", onWindowMessage);
     window.removeEventListener("pagehide", flushPendingMeta);
+    try { headerMq?.removeEventListener?.("change", onHeaderResize); } catch {}
     try { chrome.runtime.onMessage.removeListener(onRuntimeMessage); } catch {}
     if (hostEl) {
       hostEl.remove();
@@ -305,6 +324,7 @@
   function applyHudState(next) {
     const chatChanged = next.chatId !== hudState.chatId;
     hudState = { ...hudState, ...next };
+    renderOpeners();
     renderHud(chatChanged);
   }
 
@@ -464,6 +484,59 @@
           gap: 9px;
         }
         .pop[hidden] { display: none !important; }
+        .pop.openers { width: 320px; }
+
+        /* Live country glance badge (local time · New!/Met N×) */
+        .glance-badge {
+          font: 700 10.5px/1 system-ui, -apple-system, sans-serif;
+          padding: 3px 6px;
+          border-radius: 999px;
+          letter-spacing: 0.2px;
+          white-space: nowrap;
+        }
+        .glance-badge[hidden] { display: none !important; }
+        .glance-badge.new {
+          color: var(--ok);
+          background: color-mix(in srgb, var(--ok) 16%, transparent);
+        }
+        .glance-badge.met {
+          color: var(--dim);
+          background: color-mix(in srgb, var(--ink) 7%, transparent);
+          font-weight: 600;
+        }
+        /* Narrow header gap is only ~501px: drop the badge, keep the count + dot */
+        @media (max-width: 1120px) {
+          .glance-badge { display: none !important; }
+        }
+
+        .openers-list { display: flex; flex-direction: column; gap: 6px; }
+        .opener-btn {
+          text-align: left;
+          white-space: pre-wrap;
+          border: 1px solid var(--line);
+          background: transparent;
+          color: var(--ink);
+          border-radius: 10px;
+          padding: 7px 10px;
+          font: 500 12px/1.35 system-ui, -apple-system, sans-serif;
+          cursor: pointer;
+          max-height: 74px;
+          overflow: hidden;
+          display: -webkit-box;
+          -webkit-line-clamp: 3;
+          -webkit-box-orient: vertical;
+        }
+        .opener-btn:hover {
+          background: color-mix(in srgb, var(--ink) 7%, transparent);
+          border-color: var(--accent);
+        }
+        .openers-foot {
+          display: flex;
+          flex-direction: column;
+          align-items: flex-start;
+          gap: 2px;
+        }
+        .openers-foot .pop-sub { font-size: 11px; }
         .pop-head {
           display: flex;
           align-items: center;
@@ -522,8 +595,12 @@
           <span class="status" id="status" title="Two Strangers Country Journal">
             <i class="dot" id="dot"></i>
             <span id="status-text">Journal ready</span>
+            <span class="glance-badge" id="glance-badge" hidden></span>
           </span>
           <span class="sep"></span>
+          <button class="btn" id="openers-btn" title="Quick openers" disabled>
+            <svg viewBox="0 0 24 24"><path d="M13 2 4.4 13.6H11l-1 8.4L19.6 10H13z"/></svg>
+          </button>
           <button class="btn" id="star-btn" title="Star this chat" disabled>
             <svg viewBox="0 0 24 24"><path d="M12 2.8l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.6 6.2 20.7l1.1-6.5L2.6 9.6l6.5-.9z"/></svg>
           </button>
@@ -534,6 +611,18 @@
             <svg viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
             <span>Journal</span>
           </button>
+        </div>
+
+        <div class="pop openers" id="openers-pop" hidden>
+          <div class="pop-head">
+            <span>Quick openers</span>
+            <span class="pop-sub" id="openers-sub">1 click · fills the chat box</span>
+          </div>
+          <div class="openers-list" id="openers-list"></div>
+          <div class="openers-foot">
+            <button class="link-btn" id="openers-edit-btn" type="button">Edit openers in Journal ↗</button>
+            <span class="pop-sub">Only sent when you press send</span>
+          </div>
         </div>
 
         <div class="pop" id="pop" hidden>
@@ -561,6 +650,11 @@
       status: shadow.getElementById("status"),
       dot: shadow.getElementById("dot"),
       statusText: shadow.getElementById("status-text"),
+      glanceBadge: shadow.getElementById("glance-badge"),
+      openersBtn: shadow.getElementById("openers-btn"),
+      openersPop: shadow.getElementById("openers-pop"),
+      openersList: shadow.getElementById("openers-list"),
+      openersEditBtn: shadow.getElementById("openers-edit-btn"),
       starBtn: shadow.getElementById("star-btn"),
       noteBtn: shadow.getElementById("note-btn"),
       openBtn: shadow.getElementById("open-btn"),
@@ -581,9 +675,22 @@
       persistMetaPatch({ starred: hudState.starred });
     });
 
+    els.openersBtn.addEventListener("click", () => {
+      if (!hudState.chatId) return;
+      openersOpen = !openersOpen;
+      if (openersOpen) popoverOpen = false;
+      renderOpeners();
+      renderHud(false);
+    });
+
+    els.openersEditBtn.addEventListener("click", () => {
+      sendBg({ type: "OPEN_JOURNAL", mode: "sidepanel" });
+    });
+
     els.noteBtn.addEventListener("click", () => {
       if (!hudState.chatId) return;
       popoverOpen = !popoverOpen;
+      if (popoverOpen) openersOpen = false;
       renderHud(false);
       if (popoverOpen) els.notesInput.focus();
     });
@@ -640,10 +747,60 @@
       }
     });
 
-    // Prevent twostrangers global keyboard shortcuts from hijacking typing inside our popover
+    // Prevent twostrangers global keyboard shortcuts from hijacking typing inside our popovers
     els.pop.addEventListener("keydown", (e) => e.stopPropagation());
+    els.openersPop.addEventListener("keydown", (e) => e.stopPropagation());
 
+    if (!headerMq) {
+      try {
+        headerMq = window.matchMedia("(max-width: 1120px)");
+        headerMq.addEventListener?.("change", onHeaderResize);
+      } catch {
+        headerMq = null;
+      }
+    }
+
+    renderOpeners();
     renderHud(true);
+  }
+
+  function openerList() {
+    const list = hudState.settings?.openers;
+    if (Array.isArray(list) && list.some((o) => typeof o === "string" && o.trim())) {
+      return list.map((o) => String(o || "")).filter((o) => o.trim());
+    }
+    return FALLBACK_OPENERS;
+  }
+
+  // Drops an opener into twostrangers.xyz's own composer (never sends it).
+  function insertOpener(text) {
+    const box = document.getElementById("text");
+    if (!box) return false;
+    box.value = text;
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    box.focus();
+    try {
+      box.setSelectionRange(text.length, text.length);
+    } catch {}
+    return true;
+  }
+
+  function renderOpeners() {
+    if (!els) return;
+    const list = openerList();
+    els.openersList.innerHTML = "";
+    list.forEach((text) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "opener-btn";
+      btn.textContent = text;
+      btn.addEventListener("click", () => {
+        if (!insertOpener(text)) return;
+        openersOpen = false;
+        renderHud(false);
+      });
+      els.openersList.appendChild(btn);
+    });
   }
 
   function renderTagChips() {
@@ -668,6 +825,14 @@
     }
   }
 
+  function isWideHeader() {
+    try {
+      return !window.matchMedia("(max-width: 1120px)").matches;
+    } catch {
+      return true;
+    }
+  }
+
   function renderHud(syncInputs = false) {
     if (!els) return;
     const enabled = hudState.settings?.enabled !== false;
@@ -677,11 +842,18 @@
     const hasChat = Boolean(hudState.chatId);
     els.starBtn.disabled = !hasChat;
     els.noteBtn.disabled = !hasChat;
+    els.openersBtn.disabled = !hasChat;
     els.starBtn.classList.toggle("starred", Boolean(hudState.starred));
     els.noteBtn.classList.toggle("active", popoverOpen || Boolean(hudState.notes?.trim()));
+    els.openersBtn.classList.toggle("active", openersOpen);
 
     els.dot.className = "dot";
     els.pill.classList.toggle("warn", Boolean(hudState.disconnected));
+    els.glanceBadge.hidden = true;
+    els.glanceBadge.textContent = "";
+    els.glanceBadge.className = "glance-badge";
+    els.status.title = "Two Strangers Country Journal";
+
     if (hudState.disconnected) {
       els.dot.classList.add("paused");
       els.statusText.textContent = "Reloaded — click to sync";
@@ -692,15 +864,31 @@
       if (!hudState.ended) els.dot.classList.add("live");
       const flag = flagEmoji(hudState.country);
       const count = hudState.msgCount || 0;
-      els.statusText.textContent = hudState.ended
+      const glance = hudState.glance;
+      let label = hudState.ended
         ? `${flag} Saved · ${count}`
         : `${flag} ${count} msg${count === 1 ? "" : "s"}`;
+      if (glance) {
+        // Wide header has room for local time; narrow keeps the compact count only.
+        if (isWideHeader() && glance.timeStr) label += ` · ${glance.timeStr}`;
+        els.status.title = glance.tooltip || "";
+        if (glance.badgeText) {
+          els.glanceBadge.textContent = glance.badgeText;
+          els.glanceBadge.className = `glance-badge ${glance.isNew ? "new" : "met"}`;
+          els.glanceBadge.hidden = false;
+        }
+      }
+      els.statusText.textContent = label;
     } else {
       els.statusText.textContent = "Journal ready";
     }
 
-    if (!hasChat) popoverOpen = false;
+    if (!hasChat) {
+      popoverOpen = false;
+      openersOpen = false;
+    }
     els.pop.hidden = !popoverOpen;
+    els.openersPop.hidden = !openersOpen;
 
     if (hasChat) {
       els.popCountry.textContent = `${flagEmoji(hudState.country)} ${safeCountryName(hudState.country)}`;

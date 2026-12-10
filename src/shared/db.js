@@ -4,11 +4,21 @@
 const DB_NAME = "ts-country-journal-v1";
 const DB_VERSION = 2;
 
+export const DEFAULT_OPENERS = [
+  "Hi!\n\nwhat's the craziest thing you've done?",
+  "Hey! What's a local dish everyone in your country loves?",
+  "What's something about daily life where you live that surprises outsiders?"
+];
+
 export const DEFAULT_SETTINGS = {
   enabled: true,
   // "any" = >=1 message from anyone | "both" = both spoke | "min2" = >=2 total messages | "all" = include 0-msg pairings
   saveMode: "any",
-  showHud: true
+  showHud: true,
+  // 1-click icebreakers rendered in the floating HUD "Quick openers" popover
+  openers: [...DEFAULT_OPENERS],
+  // Timestamp of the last local JSON backup (Settings shows "Last backup: …")
+  lastBackupAt: null
 };
 
 let dbPromise = null;
@@ -171,6 +181,16 @@ export function chatToPairing(chat) {
       firstMsgBy = first.sender || null;
     }
   }
+
+  // First thing *I* said — used by opener win-rate analytics (which opener actually landed).
+  let firstMyMsg = chat.firstMyMsg || null;
+  if (!firstMyMsg && Array.isArray(chat.events)) {
+    const mine = chat.events.find(
+      (e) => e.kind === "msg" && e.sender === "me" && typeof e.text === "string"
+    );
+    if (mine) firstMyMsg = mine.text.trim().slice(0, 140) || null;
+  }
+
   return {
     id: chat.id,
     country: chat.country || "XX",
@@ -178,6 +198,7 @@ export function chatToPairing(chat) {
     startedAt,
     firstMsgAt,
     firstMsgBy,
+    firstMyMsg,
     endedAt,
     durationSec: endedAt ? Math.max(0, Math.round((endedAt - startedAt) / 1000)) : null,
     endReason: chat.endReason || null,
@@ -191,6 +212,47 @@ export function chatToPairing(chat) {
     dayOfWeek: d.getDay(),
     updatedAt: chat.updatedAt || Date.now()
   };
+}
+
+/**
+ * How many saved chats already exist for a country (optionally ignoring one chat id).
+ * Drives the HUD "New!" vs "Met 3×" glance badge. Uses the `country` index so a
+ * live HUD refresh never has to read every chat's events.
+ * @param {string} country ISO-2 country code
+ * @param {string|null} excludeChatId chat currently open, so it does not count itself
+ * @returns {Promise<number>}
+ */
+export async function getCountryVisitCount(country, excludeChatId = null) {
+  if (!country) return 0;
+  const db = await openDB();
+  try {
+    return await new Promise((resolve) => {
+      let count = 0;
+      let done = false;
+      const finish = () => {
+        if (!done) {
+          done = true;
+          resolve(count);
+        }
+      };
+      const tx = db.transaction("chats", "readonly");
+      const req = tx.objectStore("chats").index("country").openKeyCursor(IDBKeyRange.only(country));
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          finish();
+          return;
+        }
+        if (cursor.primaryKey !== excludeChatId) count++;
+        cursor.continue();
+      };
+      req.onerror = finish;
+      tx.onabort = finish;
+    });
+  } catch {
+    const all = await getAllChats();
+    return all.filter((c) => c.country === country && c.id !== excludeChatId).length;
+  }
 }
 
 export async function putPairing(pairing) {

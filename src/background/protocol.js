@@ -116,6 +116,35 @@ function recalcCounters(chat) {
 }
 
 /**
+ * Toggles the star/highlight flag on a single message inside a chat transcript.
+ * Pure: returns a shallow-cloned chat, never mutates the input.
+ *
+ * @param {object} chat chat record holding `events`
+ * @param {number} msgId the message id to toggle (-n for mine, +n for theirs)
+ * @returns {{ chat: object, highlighted: boolean, found: boolean }}
+ */
+export function toggleMessageHighlight(chat, msgId) {
+  const id = Number(msgId);
+  const events = Array.isArray(chat?.events) ? chat.events : [];
+  const idx = events.findIndex((ev) => ev.kind === "msg" && ev.msgId === id);
+  if (idx === -1) {
+    return { chat, highlighted: false, found: false };
+  }
+
+  const ev = events[idx];
+  const nextEv = { ...ev };
+  const highlighted = !ev.highlighted;
+  if (highlighted) nextEv.highlighted = true;
+  else delete nextEv.highlighted;
+
+  const nextEvents = [...events];
+  nextEvents[idx] = nextEv;
+
+  const next = { ...chat, events: nextEvents, updatedAt: Date.now() };
+  return { chat: next, highlighted: Boolean(nextEv.highlighted), found: true };
+}
+
+/**
  * Applies a single mirrored WebSocket event onto an existing (or newly created) chat object.
  * Mutates a shallow copy and returns { chat, changed, endedPreviousChatId?, endedReason? }.
  */

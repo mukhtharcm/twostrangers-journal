@@ -15,12 +15,14 @@ import {
   pruneEmptyChats,
   dedupeArchive,
   shouldPersistChat,
+  getCountryVisitCount,
   chatToPairing,
   putPairing,
   getAllPairings
 } from "../shared/db.js";
 import { normalizeCountryCode } from "../shared/countries.js";
-import { makeChatId, createChatRecord, applyMessageEvent } from "./protocol.js";
+import { makeChatId, createChatRecord, applyMessageEvent, toggleMessageHighlight } from "./protocol.js";
+import { formatCountryGlance } from "../shared/country-meta.js";
 
 // In-memory draft cache for chats not yet persisted (e.g. 0-msg pairings before first message).
 // Also survives normal chatting; if SW sleeps mid-chat, persisted chats are reloaded from IndexedDB seamlessly.
@@ -76,7 +78,7 @@ function broadcast(message, includeContentTabs = false) {
   }
 }
 
-function toHudState(chat, settings) {
+function toHudState(chat, settings, glance = null) {
   if (!chat) {
     return {
       chatId: null,
@@ -88,6 +90,7 @@ function toHudState(chat, settings) {
       notes: "",
       tags: [],
       ended: false,
+      glance: null,
       settings
     };
   }
@@ -101,8 +104,21 @@ function toHudState(chat, settings) {
     notes: chat.notes || "",
     tags: chat.tags || [],
     ended: Boolean(chat.endedAt),
+    glance: glance || null,
     settings
   };
+}
+
+// HUD state + live country glance (local time, capital, New!/Met N× badge).
+async function buildHudState(chat, settings) {
+  if (!chat) return toHudState(null, settings, null);
+  let priorCount = 0;
+  try {
+    priorCount = await getCountryVisitCount(chat.country, chat.id);
+  } catch {
+    priorCount = 0;
+  }
+  return toHudState(chat, settings, formatCountryGlance(chat.country, priorCount));
 }
 
 async function loadOrCreateChat(chatId, fallbackMeta) {
@@ -165,7 +181,7 @@ async function finalizeChat(chatId, reason, ts, settings) {
 async function handleWsEvent({ dir, ts, payload }, ctx) {
   const settings = await getSettings();
   if (!settings.enabled) {
-    return { hud: toHudState(null, settings) };
+    return { hud: await buildHudState(null, settings) };
   }
 
   const sessionKey = ctx?.sessionKey || ctx?.tabSession || "anon";
@@ -189,23 +205,23 @@ async function handleWsEvent({ dir, ts, payload }, ctx) {
         await persistIfEligible(c, settings);
         return c;
       });
-      return { hud: toHudState(chat, settings) };
+      return { hud: await buildHudState(chat, settings) };
     }
     // Preserve HUD if user is viewing a just-ended chat while WS briefly reconnected
     if (ctx?.activeChatId) {
       const existing = await loadOrCreateChat(ctx.activeChatId, null);
-      if (existing) return { hud: toHudState(existing, settings) };
+      if (existing) return { hud: await buildHudState(existing, settings) };
     }
-    return { hud: toHudState(null, settings) };
+    return { hud: await buildHudState(null, settings) };
   }
 
   // 1b. Waiting queue, quick-skipper notice, or explicit pending-chat end
   if (dir === "in" && payload.t === "wait") {
-    return { hud: toHudState(null, settings) };
+    return { hud: await buildHudState(null, settings) };
   }
   if (dir === "in" && payload.t === "quick") {
     const existing = ctx?.activeChatId ? await loadOrCreateChat(ctx.activeChatId, null) : null;
-    return { hud: toHudState(existing, settings) };
+    return { hud: await buildHudState(existing, settings) };
   }
   if (dir === "out" && payload.t === "end" && payload.k) {
     const all = await getAllChats();
@@ -213,7 +229,7 @@ async function handleWsEvent({ dir, ts, payload }, ctx) {
     if (pending) {
       await finalizeChat(pending.id, "you_left", ts, settings);
     }
-    return { hud: toHudState(null, settings) };
+    return { hud: await buildHudState(null, settings) };
   }
 
   // 2. New pairing
@@ -235,20 +251,20 @@ async function handleWsEvent({ dir, ts, payload }, ctx) {
       await persistIfEligible(c, settings);
       return c;
     });
-    return { hud: toHudState(chat, settings) };
+    return { hud: await buildHudState(chat, settings) };
   }
 
   // 3. User skipped, stopped, reported, or closed chat
   if (dir === "out" && payload.t === "stop") {
     const targetId = ctx?.activeChatId;
     const ended = targetId ? await finalizeChat(targetId, "you_skipped", ts, settings) : null;
-    return { hud: toHudState(ended, settings) };
+    return { hud: await buildHudState(ended, settings) };
   }
   if (dir === "out" && (payload.t === "next" || payload.t === "report" || payload.t === "bye")) {
     if (payload.t === "bye" && payload.soon) {
       // Tab closing with 2-minute pending resume — keep chat open for potential resume
       const existing = ctx?.activeChatId ? await loadOrCreateChat(ctx.activeChatId, null) : null;
-      return { hud: toHudState(existing, settings) };
+      return { hud: await buildHudState(existing, settings) };
     }
     const targetId = payload.i
       ? makeChatId(sessionKey, payload.i)
@@ -262,13 +278,13 @@ async function handleWsEvent({ dir, ts, payload }, ctx) {
     if (targetId) {
       await finalizeChat(targetId, reason, ts, settings);
     }
-    return { hud: toHudState(null, settings) };
+    return { hud: await buildHudState(null, settings) };
   }
 
   // 4. Messages, reactions, icebreakers, games, partner left
   const pairId = payload.i || ctx?.activePairId;
   if (!pairId) {
-    return { hud: toHudState(null, settings) };
+    return { hud: await buildHudState(null, settings) };
   }
 
   const chatId = makeChatId(sessionKey, pairId);
@@ -287,7 +303,7 @@ async function handleWsEvent({ dir, ts, payload }, ctx) {
     return updated;
   });
 
-  return { hud: toHudState(chat, settings) };
+  return { hud: await buildHudState(chat, settings) };
 }
 
 async function handleUpdateChatMeta({ chatId, patch, fallbackMeta }) {
@@ -317,7 +333,7 @@ async function handleUpdateChatMeta({ chatId, patch, fallbackMeta }) {
     draftChats.set(chatId, updated);
     await putChat(updated);
     broadcast({ type: "CHAT_UPDATED", chat: updated }, true);
-    return { chat: updated, hud: toHudState(updated, settings) };
+    return { chat: updated, hud: await buildHudState(updated, settings) };
   });
 }
 
@@ -333,12 +349,46 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         case "GET_HUD_STATE": {
           const settings = await getSettings();
           const chat = msg.chatId ? await loadOrCreateChat(msg.chatId, null) : null;
-          sendResponse({ ok: true, hud: toHudState(chat, settings) });
+          sendResponse({ ok: true, hud: await buildHudState(chat, settings) });
           break;
         }
         case "UPDATE_CHAT_META": {
           const res = await handleUpdateChatMeta(msg);
           sendResponse({ ok: !res.error, ...res });
+          break;
+        }
+        case "TOGGLE_HIGHLIGHT": {
+          const { chatId, msgId } = msg;
+          if (!chatId) {
+            sendResponse({ ok: false, error: "Missing chatId" });
+            break;
+          }
+          const updated = await enqueue(chatId, async () => {
+            const existing = await loadOrCreateChat(chatId, null);
+            if (!existing) return null;
+            const { chat: next, highlighted, found } = toggleMessageHighlight(existing, msgId);
+            if (!found) return { chat: existing, highlighted: false, found: false };
+            draftChats.set(chatId, next);
+            await putChat(next);
+            broadcast({ type: "CHAT_UPDATED", chat: next }, true);
+            return { chat: next, highlighted, found: true };
+          });
+          if (!updated) {
+            sendResponse({ ok: false, error: "Chat not found" });
+            break;
+          }
+          sendResponse({
+            ok: true,
+            chat: updated.chat,
+            highlighted: updated.highlighted,
+            found: updated.found
+          });
+          break;
+        }
+        case "MARK_BACKUP_DONE": {
+          const settings = await saveSettings({ lastBackupAt: Date.now() });
+          broadcast({ type: "SETTINGS_UPDATED", settings }, true);
+          sendResponse({ ok: true, settings });
           break;
         }
         case "OPEN_JOURNAL": {
