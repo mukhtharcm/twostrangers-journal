@@ -1,0 +1,734 @@
+// ISOLATED-world content script on https://twostrangers.xyz/
+// Bridges mirrored WebSocket frames to the background service worker and renders a minimal Shadow DOM HUD.
+
+(() => {
+  const INSTANCE_ID = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const RECOVERY_KEY = "__tsJournalRecoveryQueue_v1";
+
+  // Claim ownership of this tab across ALL isolated worlds (via shared DOM + postMessage)
+  if (typeof window.__tsJournalBridgeTeardown === "function") {
+    try { window.__tsJournalBridgeTeardown(); } catch {}
+  }
+  try {
+    document.documentElement.dataset.tsJournalBridge = INSTANCE_ID;
+    window.postMessage({ __tsJournalBridgeTakeover: INSTANCE_ID }, window.location.origin);
+  } catch {}
+
+  function isOwner() {
+    return alive && document.documentElement.dataset.tsJournalBridge === INSTANCE_ID;
+  }
+
+  const SUGGESTED_TAGS = ["culture", "food", "travel", "language", "history", "music", "daily life", "recs"];
+
+  const ctx = {
+    tabSession: `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+    sessionKey: "",
+    myCountry: "XX",
+    activePairId: null,
+    activeCountry: "XX",
+    activeChatId: null,
+    previousChatId: null,
+    nearMode: false,
+    quickQueue: false
+  };
+
+  let hudState = {
+    chatId: null,
+    country: null,
+    msgCount: 0,
+    saved: false,
+    starred: false,
+    title: "",
+    notes: "",
+    tags: [],
+    ended: false,
+    disconnected: false,
+    settings: { enabled: true, saveMode: "any", showHud: true }
+  };
+
+  let popoverOpen = false;
+  let saveDebounce = null;
+  let pendingMetaFlush = null;
+  let eventQueue = Promise.resolve();
+  let shadow = null;
+  let hostEl = null;
+  let els = null;
+  let alive = true;
+
+  function bufferForRecovery(entry) {
+    try {
+      const arr = JSON.parse(localStorage.getItem(RECOVERY_KEY) || "[]");
+      arr.push(entry);
+      // Cap at 500 events to stay well within localStorage quota
+      if (arr.length > 500) arr.splice(0, arr.length - 500);
+      localStorage.setItem(RECOVERY_KEY, JSON.stringify(arr));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  async function drainRecoveryBuffer() {
+    let arr = [];
+    try {
+      arr = JSON.parse(localStorage.getItem(RECOVERY_KEY) || "[]");
+    } catch {
+      return;
+    }
+    if (!Array.isArray(arr) || arr.length === 0) return;
+    try {
+      localStorage.removeItem(RECOVERY_KEY);
+    } catch {}
+    for (const item of arr) {
+      const res = await sendBg(item);
+      if (!res) {
+        // Still disconnected — put remaining item back
+        bufferForRecovery(item);
+        return;
+      }
+      if (res.hud) applyHudState({ ...res.hud, disconnected: false });
+    }
+  }
+
+  function flushPendingMeta() {
+    if (pendingMetaFlush) {
+      clearTimeout(saveDebounce);
+      saveDebounce = null;
+      const fn = pendingMetaFlush;
+      pendingMetaFlush = null;
+      fn();
+    }
+  }
+
+  function safeCountryName(code) {
+    if (!code || code === "XX" || code === "T1") return "Somewhere";
+    try {
+      return new Intl.DisplayNames(["en"], { type: "region" }).of(code) || code;
+    } catch {
+      return code;
+    }
+  }
+
+  function flagEmoji(code) {
+    if (!code || !/^[A-Z]{2}$/.test(code) || ["XX", "T1", "EU", "AP", "ZZ"].includes(code)) return "🌐";
+    const base = 0x1F1E6;
+    return String.fromCodePoint(base + code.charCodeAt(0) - 65, base + code.charCodeAt(1) - 65);
+  }
+
+  function makeChatId(sessionKey, pairId) {
+    return `${sessionKey || ctx.tabSession}:${pairId}`;
+  }
+
+  function markDisconnected() {
+    if (!hudState.disconnected) {
+      hudState.disconnected = true;
+      renderHud(false);
+    }
+  }
+
+  function sendBg(msg) {
+    return new Promise((resolve) => {
+      if (!alive || !chrome?.runtime?.id) {
+        markDisconnected();
+        resolve(null);
+        return;
+      }
+      try {
+        chrome.runtime.sendMessage(msg, (resp) => {
+          if (chrome.runtime.lastError) {
+            const errMsg = chrome.runtime.lastError.message || "";
+            if (errMsg.includes("invalidated") || errMsg.includes("Receiving end does not exist")) {
+              markDisconnected();
+            }
+            resolve(null);
+            return;
+          }
+          if (hudState.disconnected) {
+            hudState.disconnected = false;
+            renderHud(false);
+          }
+          resolve(resp || null);
+        });
+      } catch {
+        markDisconnected();
+        resolve(null);
+      }
+    });
+  }
+
+  function dispatchWsEvent(eventObj, snapCtx) {
+    if (!isOwner()) {
+      teardown();
+      return;
+    }
+    const msg = { type: "WS_EVENT", event: eventObj, ctx: snapCtx };
+    eventQueue = eventQueue.then(async () => {
+      if (!isOwner()) {
+        teardown();
+        return;
+      }
+      const res = await sendBg(msg);
+      if (!res) {
+        // Only buffer if we are STILL the sole active bridge on this tab (never from an old overtaken world!)
+        if (isOwner()) bufferForRecovery(msg);
+        return;
+      }
+      if (res.hud) applyHudState({ ...res.hud, disconnected: false });
+    });
+  }
+
+  // Listen to MAIN-world WebSocket hook messages
+  function onWindowMessage(event) {
+    if (!alive || event.source !== window) return;
+    const data = event.data;
+    if (!data) return;
+
+    // Another fresher bridge instance took over this tab -> immediately shut down this old isolated world!
+    if (data.__tsJournalBridgeTakeover && data.__tsJournalBridgeTakeover !== INSTANCE_ID) {
+      teardown();
+      return;
+    }
+    if (!isOwner()) {
+      teardown();
+      return;
+    }
+
+    if (data.__tsJournalCtxSync === true && data.latestCtx) {
+      const lc = data.latestCtx;
+      if (lc.sessionKey) ctx.sessionKey = lc.sessionKey;
+      else if (lc.pageSession && !ctx.sessionKey) ctx.sessionKey = lc.pageSession;
+      if (lc.myCountry) ctx.myCountry = lc.myCountry;
+      if (typeof lc.nearMode === "boolean") ctx.nearMode = lc.nearMode;
+      if (typeof lc.quickQueue === "boolean") ctx.quickQueue = lc.quickQueue;
+      if (lc.activePairId) {
+        ctx.activePairId = lc.activePairId;
+        ctx.activeCountry = lc.activeCountry || "XX";
+        ctx.activeChatId = makeChatId(ctx.sessionKey, lc.activePairId);
+        sendBg({ type: "GET_HUD_STATE", chatId: ctx.activeChatId }).then((res) => {
+          if (res?.hud) applyHudState(res.hud);
+        });
+      }
+      return;
+    }
+
+    if (data.__tsJournal !== true || !data.payload) return;
+
+    // Prefer deterministic sessionKey directly from MAIN-world ws-hook so chat IDs can never diverge
+    if (data.sessionKey && (!ctx.sessionKey || !data.sessionKey.startsWith("pg-"))) {
+      ctx.sessionKey = data.sessionKey;
+    }
+
+    const { dir, ts, payload } = data;
+    let previousChatId = null;
+
+    if (dir === "in" && payload.t === "hi") {
+      if (payload.k) ctx.sessionKey = payload.k;
+      if (payload.me) ctx.myCountry = payload.me;
+      if (payload.s === "chat" && payload.i) {
+        ctx.activePairId = payload.i;
+        if (payload.c) ctx.activeCountry = payload.c;
+        ctx.activeChatId = makeChatId(ctx.sessionKey, payload.i);
+      }
+    } else if (dir === "in" && payload.t === "quick") {
+      ctx.quickQueue = true;
+    } else if (dir === "out" && payload.t === "near") {
+      if (typeof payload.on === "boolean") ctx.nearMode = payload.on;
+      return;
+    } else if (dir === "out" && payload.t === "stop") {
+      // User skipped in-place (stays on chat screen until pressing Next)
+      flushPendingMeta();
+      const snapCtx = { ...ctx };
+      dispatchWsEvent({ dir, ts, payload }, snapCtx);
+      return;
+    } else if (dir === "in" && payload.t === "pair" && payload.i) {
+      flushPendingMeta();
+      previousChatId = ctx.activeChatId;
+      ctx.activePairId = payload.i;
+      ctx.activeCountry = payload.c || "XX";
+      ctx.activeChatId = makeChatId(ctx.sessionKey, payload.i);
+      popoverOpen = false;
+    } else if (dir === "out" && (payload.t === "next" || payload.t === "report")) {
+      flushPendingMeta();
+      if (typeof payload.near === "boolean") ctx.nearMode = payload.near;
+      previousChatId = ctx.activeChatId;
+      // Keep activeChatId in ctx snapshot for this event so background can finalize it, then clear locally
+      const snapCtx = { ...ctx, previousChatId };
+      ctx.activePairId = null;
+      ctx.activeChatId = null;
+      popoverOpen = false;
+      dispatchWsEvent({ dir, ts, payload }, snapCtx);
+      return;
+    }
+
+    const snapCtx = { ...ctx, previousChatId };
+    dispatchWsEvent({ dir, ts, payload }, snapCtx);
+  }
+  window.addEventListener("message", onWindowMessage);
+
+  window.addEventListener("pagehide", flushPendingMeta);
+
+  function onRuntimeMessage(msg) {
+    if (!alive) return;
+    if (msg?.type === "SETTINGS_UPDATED" && msg.settings) {
+      hudState.settings = msg.settings;
+      renderHud(false);
+    } else if (msg?.type === "CHAT_UPDATED" && msg.chat && msg.chat.id === hudState.chatId) {
+      const focused =
+        shadow?.activeElement === els?.titleInput || shadow?.activeElement === els?.notesInput;
+      hudState.starred = Boolean(msg.chat.starred);
+      hudState.title = msg.chat.title || "";
+      hudState.notes = msg.chat.notes || "";
+      hudState.tags = msg.chat.tags || [];
+      hudState.msgCount = msg.chat.totalMsgCount || 0;
+      hudState.saved = true;
+      renderHud(!focused);
+    }
+  }
+  chrome.runtime.onMessage.addListener(onRuntimeMessage);
+
+  function teardown() {
+    if (!alive) return;
+    alive = false;
+    clearTimeout(saveDebounce);
+    window.removeEventListener("message", onWindowMessage);
+    window.removeEventListener("pagehide", flushPendingMeta);
+    try { chrome.runtime.onMessage.removeListener(onRuntimeMessage); } catch {}
+    if (hostEl) {
+      hostEl.remove();
+      hostEl = null;
+    }
+    shadow = null;
+    els = null;
+  }
+
+  window.__tsJournalBridgeTeardown = teardown;
+
+  function applyHudState(next) {
+    const chatChanged = next.chatId !== hudState.chatId;
+    hudState = { ...hudState, ...next };
+    renderHud(chatChanged);
+  }
+
+  function persistMetaPatch(patch, targetChatId = hudState.chatId) {
+    if (!targetChatId) return;
+    sendBg({
+      type: "UPDATE_CHAT_META",
+      chatId: targetChatId,
+      patch,
+      fallbackMeta: {
+        sessionKey: ctx.sessionKey || ctx.tabSession,
+        pairId: ctx.activePairId,
+        country: ctx.activeCountry,
+        myCountry: ctx.myCountry
+      }
+    }).then((res) => {
+      if (res?.hud && res.hud.chatId === hudState.chatId) applyHudState(res.hud);
+    });
+  }
+
+  function mountHud() {
+    if (shadow || !document.body) return;
+    // Remove any orphaned HUD left behind by a previous reloaded extension instance
+    document.getElementById("ts-country-journal-hud")?.remove();
+    const host = document.createElement("div");
+    host.id = "ts-country-journal-hud";
+    host.dataset.instance = INSTANCE_ID;
+    host.style.cssText = "position:fixed;top:0;left:0;width:0;height:0;z-index:2147483640;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;";
+    hostEl = host;
+    shadow = host.attachShadow({ mode: "open" });
+
+    shadow.innerHTML = `
+      <style>
+        :host {
+          --bg: rgba(255, 255, 255, 0.92);
+          --card: #ffffff;
+          --ink: #181826;
+          --dim: #5d5f74;
+          --line: #cdd0de;
+          --accent: #e5262b;
+          --ok: #1d8a4e;
+          --star: #d98200;
+          --shadow: 0 8px 28px rgba(24, 24, 38, 0.12);
+          color-scheme: light dark;
+        }
+        @media (prefers-color-scheme: dark) {
+          :host {
+            --bg: rgba(38, 38, 53, 0.92);
+            --card: #262635;
+            --ink: #f0f0f6;
+            --dim: #a0a1b6;
+            --line: #3b3b50;
+            --accent: #ff4a4d;
+            --ok: #4cc884;
+            --star: #f5b335;
+            --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+          }
+        }
+        * { box-sizing: border-box; }
+        .wrap {
+          position: fixed;
+          top: 10px;
+          right: 12px;
+          display: flex;
+          flex-direction: column;
+          align-items: flex-end;
+          gap: 8px;
+        }
+        @media (max-width: 1120px) {
+          .wrap {
+            top: 8px;
+            right: auto;
+            left: 50%;
+            transform: translateX(-50%);
+            align-items: center;
+          }
+          .btn.journal span { display: none; }
+        }
+        .wrap[hidden] { display: none !important; }
+        .pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          padding: 4px 6px 4px 10px;
+          border-radius: 999px;
+          background: var(--bg);
+          backdrop-filter: blur(10px);
+          border: 1px solid var(--line);
+          box-shadow: var(--shadow);
+          color: var(--ink);
+          font-size: 12.5px;
+          line-height: 1;
+          user-select: none;
+        }
+        .status {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding-right: 4px;
+          color: var(--dim);
+          font-weight: 500;
+          white-space: nowrap;
+        }
+        .dot {
+          width: 7px;
+          height: 7px;
+          border-radius: 50%;
+          background: var(--dim);
+          flex: none;
+        }
+        .dot.live {
+          background: var(--ok);
+          box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 25%, transparent);
+        }
+        .dot.paused { background: var(--accent); opacity: 0.7; }
+        .pill.warn {
+          border-color: var(--accent);
+          background: color-mix(in srgb, var(--accent) 12%, var(--card));
+        }
+        .pill.warn .status { color: var(--accent); font-weight: 700; cursor: pointer; }
+        .sep { width: 1px; height: 16px; background: var(--line); margin: 0 2px; }
+        .btn {
+          border: 0;
+          background: transparent;
+          color: var(--ink);
+          cursor: pointer;
+          height: 28px;
+          min-width: 28px;
+          padding: 0 7px;
+          border-radius: 999px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 5px;
+          font: 600 12px/1 system-ui, -apple-system, sans-serif;
+          transition: background 0.14s ease, color 0.14s ease;
+        }
+        .btn:hover:not(:disabled) { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+        .btn:disabled { opacity: 0.35; cursor: default; }
+        .btn.starred { color: var(--star); }
+        .btn.active { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+        .btn.journal { color: var(--ink); padding: 0 10px; }
+        .btn svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+        .btn.starred svg { fill: currentColor; }
+
+        .pop {
+          width: 300px;
+          max-width: calc(100vw - 24px);
+          background: var(--card);
+          border: 1px solid var(--line);
+          border-radius: 16px;
+          box-shadow: var(--shadow);
+          padding: 12px;
+          color: var(--ink);
+          display: flex;
+          flex-direction: column;
+          gap: 9px;
+        }
+        .pop[hidden] { display: none !important; }
+        .pop-head {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          font-size: 13px;
+          font-weight: 700;
+        }
+        .pop-sub { font-size: 11.5px; color: var(--dim); font-weight: 500; }
+        input, textarea {
+          width: 100%;
+          border: 1px solid var(--line);
+          border-radius: 10px;
+          background: transparent;
+          color: var(--ink);
+          font: 13px/1.4 system-ui, -apple-system, sans-serif;
+          padding: 7px 10px;
+          outline: none;
+        }
+        input:focus, textarea:focus { border-color: var(--accent); }
+        textarea { resize: vertical; min-height: 76px; max-height: 200px; }
+        .chips { display: flex; flex-wrap: wrap; gap: 5px; }
+        .chip {
+          border: 1px solid var(--line);
+          background: transparent;
+          color: var(--dim);
+          border-radius: 999px;
+          padding: 4px 8px;
+          font: 500 11.5px/1 system-ui, sans-serif;
+          cursor: pointer;
+        }
+        .chip.on {
+          background: var(--accent);
+          border-color: var(--accent);
+          color: #fff;
+        }
+        .pop-foot {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          font-size: 11.5px;
+          color: var(--dim);
+        }
+        .link-btn {
+          border: 0;
+          background: transparent;
+          color: var(--accent);
+          font: 600 12px/1 system-ui, sans-serif;
+          cursor: pointer;
+          padding: 4px 2px;
+        }
+      </style>
+
+      <div class="wrap" id="wrap">
+        <div class="pill">
+          <span class="status" id="status" title="Two Strangers Country Journal">
+            <i class="dot" id="dot"></i>
+            <span id="status-text">Journal ready</span>
+          </span>
+          <span class="sep"></span>
+          <button class="btn" id="star-btn" title="Star this chat" disabled>
+            <svg viewBox="0 0 24 24"><path d="M12 2.8l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.6 6.2 20.7l1.1-6.5L2.6 9.6l6.5-.9z"/></svg>
+          </button>
+          <button class="btn" id="note-btn" title="Quick note & tags for this chat" disabled>
+            <svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          </button>
+          <button class="btn journal" id="open-btn" title="Open Country Journal">
+            <svg viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+            <span>Journal</span>
+          </button>
+        </div>
+
+        <div class="pop" id="pop" hidden>
+          <div class="pop-head">
+            <span id="pop-country">Current chat</span>
+            <span class="pop-sub" id="pop-saved">Auto-saved</span>
+          </div>
+          <input type="text" id="title-input" placeholder="Short title (e.g. Kyoto ramen & uni life)" maxlength="140" />
+          <textarea id="notes-input" placeholder="What did you learn about their country, culture, slang, or recommendations?"></textarea>
+          <div class="chips" id="chips"></div>
+          <input type="text" id="custom-tag" placeholder="Add custom tag + Enter" maxlength="32" />
+          <div class="pop-foot">
+            <span id="foot-hint">Stored locally in your browser</span>
+            <button class="link-btn" id="open-tab-btn" type="button">Full view ↗</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(host);
+
+    els = {
+      wrap: shadow.getElementById("wrap"),
+      pill: shadow.querySelector(".pill"),
+      status: shadow.getElementById("status"),
+      dot: shadow.getElementById("dot"),
+      statusText: shadow.getElementById("status-text"),
+      starBtn: shadow.getElementById("star-btn"),
+      noteBtn: shadow.getElementById("note-btn"),
+      openBtn: shadow.getElementById("open-btn"),
+      pop: shadow.getElementById("pop"),
+      popCountry: shadow.getElementById("pop-country"),
+      popSaved: shadow.getElementById("pop-saved"),
+      titleInput: shadow.getElementById("title-input"),
+      notesInput: shadow.getElementById("notes-input"),
+      chips: shadow.getElementById("chips"),
+      customTag: shadow.getElementById("custom-tag"),
+      openTabBtn: shadow.getElementById("open-tab-btn")
+    };
+
+    els.starBtn.addEventListener("click", () => {
+      if (!hudState.chatId) return;
+      hudState.starred = !hudState.starred;
+      renderHud(false);
+      persistMetaPatch({ starred: hudState.starred });
+    });
+
+    els.noteBtn.addEventListener("click", () => {
+      if (!hudState.chatId) return;
+      popoverOpen = !popoverOpen;
+      renderHud(false);
+      if (popoverOpen) els.notesInput.focus();
+    });
+
+    els.openBtn.addEventListener("click", () => {
+      if (hudState.disconnected) {
+        window.location.reload();
+        return;
+      }
+      sendBg({ type: "OPEN_JOURNAL", mode: "sidepanel" });
+    });
+
+    els.status.addEventListener("click", () => {
+      if (hudState.disconnected) window.location.reload();
+    });
+
+    els.openTabBtn.addEventListener("click", () => {
+      sendBg({ type: "OPEN_JOURNAL", mode: "tab" });
+    });
+
+    const scheduleMetaSave = () => {
+      const targetChatId = hudState.chatId;
+      if (!targetChatId) return;
+      const title = els.titleInput.value;
+      const notes = els.notesInput.value;
+      els.popSaved.textContent = "Saving…";
+      clearTimeout(saveDebounce);
+      const run = () => {
+        pendingMetaFlush = null;
+        if (hudState.chatId === targetChatId) {
+          hudState.title = title;
+          hudState.notes = notes;
+        }
+        persistMetaPatch({ title, notes }, targetChatId);
+        if (els && hudState.chatId === targetChatId) els.popSaved.textContent = "Saved ✓";
+      };
+      pendingMetaFlush = run;
+      saveDebounce = setTimeout(run, 320);
+    };
+
+    els.titleInput.addEventListener("input", scheduleMetaSave);
+    els.notesInput.addEventListener("input", scheduleMetaSave);
+
+    els.customTag.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      const tag = els.customTag.value.trim().toLowerCase().replace(/^#+/, "");
+      els.customTag.value = "";
+      if (!tag) return;
+      if (!hudState.tags.includes(tag)) {
+        hudState.tags = [...hudState.tags, tag];
+        renderTagChips();
+        persistMetaPatch({ tags: hudState.tags });
+      }
+    });
+
+    // Prevent twostrangers global keyboard shortcuts from hijacking typing inside our popover
+    els.pop.addEventListener("keydown", (e) => e.stopPropagation());
+
+    renderHud(true);
+  }
+
+  function renderTagChips() {
+    if (!els) return;
+    const allTags = Array.from(new Set([...SUGGESTED_TAGS, ...(hudState.tags || [])]));
+    els.chips.innerHTML = "";
+    for (const tag of allTags) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const on = (hudState.tags || []).includes(tag);
+      btn.className = `chip${on ? " on" : ""}`;
+      btn.textContent = `#${tag}`;
+      btn.addEventListener("click", () => {
+        const next = on
+          ? hudState.tags.filter((t) => t !== tag)
+          : [...(hudState.tags || []), tag];
+        hudState.tags = next;
+        renderTagChips();
+        persistMetaPatch({ tags: next });
+      });
+      els.chips.appendChild(btn);
+    }
+  }
+
+  function renderHud(syncInputs = false) {
+    if (!els) return;
+    const enabled = hudState.settings?.enabled !== false;
+    const showHud = hudState.settings?.showHud !== false;
+    els.wrap.hidden = !showHud;
+
+    const hasChat = Boolean(hudState.chatId);
+    els.starBtn.disabled = !hasChat;
+    els.noteBtn.disabled = !hasChat;
+    els.starBtn.classList.toggle("starred", Boolean(hudState.starred));
+    els.noteBtn.classList.toggle("active", popoverOpen || Boolean(hudState.notes?.trim()));
+
+    els.dot.className = "dot";
+    els.pill.classList.toggle("warn", Boolean(hudState.disconnected));
+    if (hudState.disconnected) {
+      els.dot.classList.add("paused");
+      els.statusText.textContent = "Reloaded — click to sync";
+    } else if (!enabled) {
+      els.dot.classList.add("paused");
+      els.statusText.textContent = "Logging paused";
+    } else if (hasChat) {
+      if (!hudState.ended) els.dot.classList.add("live");
+      const flag = flagEmoji(hudState.country);
+      const count = hudState.msgCount || 0;
+      els.statusText.textContent = hudState.ended
+        ? `${flag} Saved · ${count}`
+        : `${flag} ${count} msg${count === 1 ? "" : "s"}`;
+    } else {
+      els.statusText.textContent = "Journal ready";
+    }
+
+    if (!hasChat) popoverOpen = false;
+    els.pop.hidden = !popoverOpen;
+
+    if (hasChat) {
+      els.popCountry.textContent = `${flagEmoji(hudState.country)} ${safeCountryName(hudState.country)}`;
+      els.popSaved.textContent = hudState.saved ? "Saved ✓" : "Will save on msg";
+      if (syncInputs) {
+        els.titleInput.value = hudState.title || "";
+        els.notesInput.value = hudState.notes || "";
+      }
+      renderTagChips();
+    }
+  }
+
+  function init() {
+    mountHud();
+    // Ask already-running MAIN-world ws-hook for live session context (if re-injected after reload)
+    try {
+      window.postMessage({ __tsJournalRequestCtx: true }, window.location.origin);
+    } catch {}
+    // Recover any buffered events captured while extension was reloading
+    drainRecoveryBuffer();
+    sendBg({ type: "GET_HUD_STATE", chatId: ctx.activeChatId }).then((res) => {
+      if (res?.hud) applyHudState(res.hud);
+    });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init, { once: true });
+  } else {
+    init();
+  }
+})();

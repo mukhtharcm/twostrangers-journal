@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Two Strangers — Country Journal</title>
+  <link rel="stylesheet" href="journal.css" />
+</head>
+<body>
+  <div id="shell" class="shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <span class="b-dot"></span>
+          <span class="b-thread"></span>
+          <span class="b-dot"></span>
+        </span>
+        <span class="brand-title">Country Journal</span>
+        <span class="status-pill" id="logging-pill" title="Click to toggle auto-logging">
+          <i class="s-dot"></i>
+          <span id="logging-label">Logging</span>
+        </span>
+      </div>
+
+      <div class="view-tabs" role="tablist" aria-label="View">
+        <button class="vtab active" id="tab-chats" type="button" role="tab" aria-selected="true">Chats</button>
+        <button class="vtab" id="tab-patterns" type="button" role="tab" aria-selected="false">Patterns</button>
+      </div>
+
+      <div class="topbar-stats" id="topbar-stats">
+        <span><b id="stat-countries">0</b> countries</span>
+        <span><b id="stat-chats">0</b> chats</span>
+        <span><b id="stat-msgs">0</b> msgs</span>
+      </div>
+
+      <div class="topbar-actions">
+        <button class="icon-btn" id="btn-export" type="button" title="Export or Import archive">
+          <svg viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+          <span class="btn-lbl">Export</span>
+        </button>
+        <button class="icon-btn" id="btn-settings" type="button" title="Settings">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+        </button>
+        <button class="icon-btn" id="btn-expand" type="button" title="Open full-page Journal in a tab">
+          <svg viewBox="0 0 24 24"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main 3-Pane Workspace -->
+    <div class="workspace" id="workspace">
+      <!-- Left Rail: Views, Countries, Tags -->
+      <aside class="rail" id="rail">
+        <div class="rail-section">
+          <button class="nav-item active" data-filter="all" type="button">
+            <span>All Chats</span>
+            <span class="count" id="count-all">0</span>
+          </button>
+          <button class="nav-item" data-filter="starred" type="button">
+            <span>★ Starred</span>
+            <span class="count" id="count-starred">0</span>
+          </button>
+          <button class="nav-item" data-filter="noted" type="button">
+            <span>📝 With Notes</span>
+            <span class="count" id="count-noted">0</span>
+          </button>
+        </div>
+
+        <div class="rail-section rail-grow">
+          <div class="rail-heading">
+            <span>Countries</span>
+            <select id="country-sort" aria-label="Sort countries">
+              <option value="count">Most chats</option>
+              <option value="recent">Recent</option>
+              <option value="alpha">A–Z</option>
+            </select>
+          </div>
+          <div class="country-list" id="country-list"></div>
+        </div>
+
+        <div class="rail-section" id="tags-section" hidden>
+          <div class="rail-heading"><span>Tags</span></div>
+          <div class="tag-cloud" id="tag-cloud"></div>
+        </div>
+      </aside>
+
+      <!-- Middle Column: Search + Country Dossier + Specific Chat List -->
+      <section class="list-pane" id="list-pane">
+        <div class="list-toolbar">
+          <div class="search-box">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input type="search" id="search-input" placeholder="Search messages, notes, countries, tags…" autocomplete="off" />
+          </div>
+          <!-- Compact country & filter bar for narrow side-panel view -->
+          <div class="compact-filters" id="compact-filters">
+            <select id="compact-country" aria-label="Filter by country">
+              <option value="">All countries</option>
+            </select>
+            <button class="chip-btn" id="compact-starred" type="button">★</button>
+            <button class="chip-btn" id="compact-noted" type="button">📝</button>
+          </div>
+        </div>
+
+        <!-- Country Dossier Card (shown when a specific country is selected) -->
+        <div class="dossier" id="country-dossier" hidden>
+          <div class="dossier-head">
+            <span id="dossier-title">🇯🇵 Japan — Country Notes</span>
+            <span class="dossier-status" id="dossier-status"></span>
+          </div>
+          <textarea id="dossier-notes" placeholder="Keep a running summary of everything you've learned about people from this country…"></textarea>
+        </div>
+
+        <div class="list-meta" id="list-meta"></div>
+        <div class="chat-list" id="chat-list"></div>
+      </section>
+
+      <!-- Right Pane: Specific Chat Reader + Editable Notes/Tags -->
+      <main class="reader-pane" id="reader-pane">
+        <div class="reader-empty" id="reader-empty">
+          <div class="empty-art" aria-hidden="true">
+            <span class="e-disc">🌍</span>
+            <span class="e-line"></span>
+            <span class="e-disc">📖</span>
+          </div>
+          <h2>Select a chat to read it</h2>
+          <p>Every conversation on <b>twostrangers.xyz</b> is captured automatically in the background. Click any chat to read the full transcript, jump to reply quotes, add tags, or write down what you learned.</p>
+          <a class="primary-btn" href="https://twostrangers.xyz/" target="_blank" rel="noopener">Open twostrangers.xyz ↗</a>
+        </div>
+
+        <div class="reader-content" id="reader-content" hidden>
+          <div class="reader-head">
+            <button class="back-btn" id="btn-back" type="button" title="Back to chat list">← Back</button>
+            <div class="reader-who">
+              <span class="reader-flag" id="r-flag">🌐</span>
+              <div class="reader-who-text">
+                <div class="reader-country" id="r-country">Country</div>
+                <div class="reader-sub" id="r-sub">Date · Duration</div>
+              </div>
+            </div>
+            <div class="reader-actions">
+              <button class="icon-btn" id="r-star" type="button" title="Star chat">
+                <svg viewBox="0 0 24 24"><path d="M12 2.8l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.6 6.2 20.7l1.1-6.5L2.6 9.6l6.5-.9z"/></svg>
+              </button>
+              <button class="icon-btn" id="r-copy-ai" type="button" title="Copy transcript with AI summary prompt">
+                <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                <span class="btn-lbl">Copy AI</span>
+              </button>
+              <button class="icon-btn" id="r-export-md" type="button" title="Download this chat as Markdown (.md)">
+                <svg viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+                <span class="btn-lbl">.md</span>
+              </button>
+              <button class="icon-btn danger" id="r-delete" type="button" title="Delete this chat">
+                <svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Editable Chat Journal Strip -->
+          <details class="chat-journal" id="chat-journal" open>
+            <summary>
+              <span>Journal Notes & Tags</span>
+              <span class="save-badge" id="r-save-badge"></span>
+            </summary>
+            <div class="chat-journal-body">
+              <input type="text" id="r-title" placeholder="Give this chat a memorable title (e.g. 'Street food in Penang')" maxlength="140" />
+              <textarea id="r-notes" placeholder="Notes & takeaways — interesting facts, local words, places, books, music, or culture you learned…"></textarea>
+              <div class="tag-editor">
+                <div class="tag-chips" id="r-tags"></div>
+                <input type="text" id="r-tag-input" placeholder="+ add tag (Enter)" maxlength="32" />
+              </div>
+            </div>
+          </details>
+
+          <!-- Conversation Transcript -->
+          <div class="transcript" id="r-transcript" role="log"></div>
+        </div>
+      </main>
+    </div>
+    <!-- Patterns & Skip Analytics View -->
+    <section class="patterns-pane" id="patterns-pane" hidden>
+      <div class="patterns-inner">
+        <div class="pat-head">
+          <div>
+            <h2>Pairing &amp; Skip Patterns</h2>
+            <p>Every pairing on twostrangers.xyz is tracked here — including 0-message skips — without cluttering your Chat Journal.</p>
+          </div>
+          <button type="button" class="icon-btn pat-csv-btn" id="pat-export-csv">
+            <svg viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+            <span>Pairings CSV</span>
+          </button>
+        </div>
+
+        <div class="kpi-grid" id="pat-kpis"></div>
+
+        <div class="pat-card">
+          <div class="pat-card-head">
+            <h3>By Country</h3>
+            <select id="pat-country-sort" aria-label="Sort country stats">
+              <option value="paired">Most pairings</option>
+              <option value="talkRate">Highest talk %</option>
+              <option value="skipRate">Most instant skips %</option>
+              <option value="avgMsgs">Most msgs / chat</option>
+              <option value="alpha">A–Z</option>
+            </select>
+          </div>
+          <div class="pat-table-wrap">
+            <table class="pat-table">
+              <thead>
+                <tr>
+                  <th>Country</th>
+                  <th>Paired</th>
+                  <th>Both Spoke</th>
+                  <th>0-Msg Skips</th>
+                  <th>They Skipped</th>
+                  <th>You Skipped</th>
+                  <th>Avg Msgs</th>
+                  <th>Avg Time</th>
+                </tr>
+              </thead>
+              <tbody id="pat-country-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="pat-card">
+          <div class="pat-card-head">
+            <h3>Time of Day (Your Local Hour)</h3>
+            <span class="pat-legend"><i class="lg-talk"></i>Both spoke &nbsp;<i class="lg-skip"></i>Skipped / 1-sided</span>
+          </div>
+          <div class="hour-chart" id="pat-hours"></div>
+        </div>
+
+        <div class="pat-card">
+          <div class="pat-card-head">
+            <h3>Recent Pairings &amp; Skips</h3>
+            <div class="pat-filters" id="pat-log-filters">
+              <button type="button" class="chip-btn active" data-pf="all">All</button>
+              <button type="button" class="chip-btn" data-pf="zero">0-msg Skips</button>
+              <button type="button" class="chip-btn" data-pf="they_skip">They Skipped</button>
+              <button type="button" class="chip-btn" data-pf="you_skip">You Skipped</button>
+              <button type="button" class="chip-btn" data-pf="talked">Talked</button>
+            </div>
+          </div>
+          <div class="pat-feed" id="pat-feed"></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Export / Import Modal -->
+  <dialog class="modal" id="modal-export">
+    <form method="dialog" class="modal-card">
+      <div class="modal-head">
+        <h3>Export & Backup</h3>
+        <button class="icon-btn" value="close" aria-label="Close">✕</button>
+      </div>
+      <p class="modal-desc" id="export-scope-text">Export your saved chats.</p>
+      <div class="modal-grid">
+        <button type="button" class="action-card" id="exp-md-filtered">
+          <b>Markdown (.md)</b>
+          <span>Obsidian / Notion-ready bundle of currently filtered chats + country notes</span>
+        </button>
+        <button type="button" class="action-card" id="exp-json-all">
+          <b>JSON Backup (.json)</b>
+          <span>Full lossless backup of all chats & country notes (can be re-imported)</span>
+        </button>
+        <button type="button" class="action-card" id="exp-csv-filtered">
+          <b>Chats CSV (.csv)</b>
+          <span>Tabular summary of filtered chats, notes, tags &amp; transcripts</span>
+        </button>
+        <button type="button" class="action-card" id="exp-csv-pairings">
+          <b>Pairings &amp; Skips CSV (.csv)</b>
+          <span>Every pairing &amp; skip (country, hour, duration, skip reason, msg counts) for analysis</span>
+        </button>
+        <label class="action-card import-card">
+          <b>Import JSON Backup</b>
+          <span>Merge a previous .json export without duplicating existing chats</span>
+          <input type="file" id="imp-json-file" accept=".json,application/json" hidden />
+        </label>
+      </div>
+      <div class="modal-msg" id="export-msg"></div>
+    </form>
+  </dialog>
+
+  <!-- Settings Modal -->
+  <dialog class="modal" id="modal-settings">
+    <form method="dialog" class="modal-card">
+      <div class="modal-head">
+        <h3>Settings</h3>
+        <button class="icon-btn" value="close" aria-label="Close">✕</button>
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <b>Auto-log conversations</b>
+          <p>Capture chats automatically on twostrangers.xyz</p>
+        </div>
+        <input type="checkbox" id="set-enabled" class="toggle" />
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <b>Show in-page quick HUD</b>
+          <p>Floating Star / Quick Note / Journal pill on twostrangers.xyz</p>
+        </div>
+        <input type="checkbox" id="set-hud" class="toggle" />
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <b>Which chats to save</b>
+          <p>Ignore empty pairings &amp; instant skips (starred/noted chats always save)</p>
+        </div>
+        <select id="set-savemode">
+          <option value="any">At least 1 message (default)</option>
+          <option value="both">Both of us spoke</option>
+          <option value="min2">At least 2 messages</option>
+          <option value="all">Save every pairing (incl. empty)</option>
+        </select>
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <b>Clean up empty / skipped chats</b>
+          <p>Remove saved chats below your threshold above (keeps starred &amp; noted)</p>
+        </div>
+        <button type="button" class="icon-btn" id="set-prune-empty" style="border:1px solid var(--line);padding:0 12px;">Clean up</button>
+      </div>
+
+      <div class="setting-divider"></div>
+
+      <div class="setting-row">
+        <div>
+          <b class="danger-text">Delete all saved data</b>
+          <p>Permanently erase all chats and country notes in this browser</p>
+        </div>
+        <button type="button" class="danger-btn" id="set-clear-all">Clear all</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <script type="module" src="journal.js"></script>
+</body>
+</html>

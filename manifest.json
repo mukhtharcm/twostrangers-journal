@@ -1,0 +1,56 @@
+{
+  "manifest_version": 3,
+  "name": "Two Strangers — Country Journal",
+  "version": "1.0.4",
+  "description": "Automatically log your twostrangers.xyz chats locally, browse conversations by country, search transcripts, jot down notes & tags, and export to Markdown or JSON.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "storage",
+    "sidePanel",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://twostrangers.xyz/*"
+  ],
+  "action": {
+    "default_title": "Open Country Journal",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "src/ui/journal.html"
+  },
+  "background": {
+    "service_worker": "src/background/service-worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://twostrangers.xyz/*"
+      ],
+      "js": [
+        "src/content/ws-hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://twostrangers.xyz/*"
+      ],
+      "js": [
+        "src/content/bridge.js"
+      ],
+      "run_at": "document_start",
+      "world": "ISOLATED"
+    }
+  ]
+}

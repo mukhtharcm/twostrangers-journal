@@ -1,0 +1,444 @@
+// Authoritative MV3 Background Service Worker.
+// Persists chats into IndexedDB, handles live HUD actions, and broadcasts real-time updates to Journal UIs.
+
+import {
+  getChat,
+  putChat,
+  deleteChat,
+  getAllChats,
+  getAllCountryNotes,
+  saveCountryNote,
+  getSettings,
+  saveSettings,
+  importBackup,
+  clearAllData,
+  pruneEmptyChats,
+  dedupeArchive,
+  shouldPersistChat,
+  chatToPairing,
+  putPairing,
+  getAllPairings
+} from "../shared/db.js";
+import { normalizeCountryCode } from "../shared/countries.js";
+import { makeChatId, createChatRecord, applyMessageEvent } from "./protocol.js";
+
+// In-memory draft cache for chats not yet persisted (e.g. 0-msg pairings before first message).
+// Also survives normal chatting; if SW sleeps mid-chat, persisted chats are reloaded from IndexedDB seamlessly.
+const draftChats = new Map(); // chatId -> chat object
+
+// Per-chat serial promise queue to prevent race conditions when rapid WebSocket bursts arrive.
+const chatQueues = new Map();
+
+function enqueue(key, fn) {
+  const prev = chatQueues.get(key) || Promise.resolve();
+  const next = prev.then(fn, fn).finally(() => {
+    if (chatQueues.get(key) === next) chatQueues.delete(key);
+  });
+  chatQueues.set(key, next);
+  return next;
+}
+
+// Configure Chrome toolbar icon click to open the Side Panel directly,
+// AND automatically re-attach bridge.js to already-open twostrangers.xyz tabs on extension reload!
+async function reattachOpenTabs() {
+  try {
+    const tabs = await chrome.tabs.query({ url: "https://twostrangers.xyz/*" });
+    for (const tab of tabs || []) {
+      if (!tab.id) continue;
+      chrome.scripting
+        .executeScript({
+          target: { tabId: tab.id },
+          files: ["src/content/bridge.js"]
+        })
+        .catch(() => {});
+    }
+  } catch {
+    // Ignore if scripting unavailable
+  }
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
+  reattachOpenTabs();
+});
+chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
+
+function broadcast(message, includeContentTabs = false) {
+  chrome.runtime.sendMessage(message).catch(() => {
+    // No extension UI pages currently open — safe to ignore.
+  });
+  if (includeContentTabs) {
+    chrome.tabs.query({ url: "https://twostrangers.xyz/*" }, (tabs) => {
+      for (const tab of tabs || []) {
+        if (tab.id) chrome.tabs.sendMessage(tab.id, message).catch(() => {});
+      }
+    });
+  }
+}
+
+function toHudState(chat, settings) {
+  if (!chat) {
+    return {
+      chatId: null,
+      country: null,
+      msgCount: 0,
+      saved: false,
+      starred: false,
+      title: "",
+      notes: "",
+      tags: [],
+      ended: false,
+      settings
+    };
+  }
+  return {
+    chatId: chat.id,
+    country: chat.country,
+    msgCount: chat.totalMsgCount || 0,
+    saved: shouldPersistChat(chat, settings.saveMode),
+    starred: Boolean(chat.starred),
+    title: chat.title || "",
+    notes: chat.notes || "",
+    tags: chat.tags || [],
+    ended: Boolean(chat.endedAt),
+    settings
+  };
+}
+
+async function loadOrCreateChat(chatId, fallbackMeta) {
+  if (draftChats.has(chatId)) return draftChats.get(chatId);
+  const existing = await getChat(chatId);
+  if (existing) {
+    draftChats.set(chatId, existing);
+    return existing;
+  }
+  if (!fallbackMeta) return null;
+  const created = createChatRecord({
+    id: chatId,
+    sessionKey: fallbackMeta.sessionKey,
+    pairId: fallbackMeta.pairId,
+    country: fallbackMeta.country,
+    myCountry: fallbackMeta.myCountry,
+    startedAt: fallbackMeta.startedAt
+  });
+  draftChats.set(chatId, created);
+  return created;
+}
+
+async function persistIfEligible(chat, settings) {
+  draftChats.set(chat.id, chat);
+  // Always persist lightweight pairing/skip telemetry for pattern analysis
+  const pairing = chatToPairing(chat);
+  await putPairing(pairing);
+  broadcast({ type: "PAIRING_UPDATED", pairing });
+
+  if (shouldPersistChat(chat, settings.saveMode)) {
+    await putChat(chat);
+    broadcast({ type: "CHAT_UPDATED", chat });
+    return true;
+  }
+  return false;
+}
+
+async function finalizeChat(chatId, reason, ts, settings) {
+  if (!chatId) return null;
+  return enqueue(chatId, async () => {
+    const chat = await loadOrCreateChat(chatId, null);
+    if (!chat) return null;
+    if (!chat.endedAt) {
+      const updated = {
+        ...chat,
+        endedAt: ts || Date.now(),
+        endReason: reason,
+        updatedAt: ts || Date.now()
+      };
+      await persistIfEligible(updated, settings);
+      if (!shouldPersistChat(updated, settings.saveMode)) {
+        draftChats.delete(chatId);
+      }
+      return updated;
+    }
+    return chat;
+  });
+}
+
+async function handleWsEvent({ dir, ts, payload }, ctx) {
+  const settings = await getSettings();
+  if (!settings.enabled) {
+    return { hud: toHudState(null, settings) };
+  }
+
+  const sessionKey = ctx?.sessionKey || ctx?.tabSession || "anon";
+  const myCountry = normalizeCountryCode(ctx?.myCountry);
+
+  // 1. Handshake 'hi' with active chat resume
+  if (dir === "in" && payload.t === "hi") {
+    if (payload.s === "chat" && payload.i) {
+      const chatId = makeChatId(payload.k || sessionKey, payload.i);
+      const chat = await enqueue(chatId, async () => {
+        const c = await loadOrCreateChat(chatId, {
+          sessionKey: payload.k || sessionKey,
+          pairId: payload.i,
+          country: payload.c || ctx?.activeCountry || "XX",
+          myCountry: payload.me || myCountry,
+          startedAt: ts
+        });
+        if (payload.c && c.country === "XX") {
+          c.country = normalizeCountryCode(payload.c);
+        }
+        await persistIfEligible(c, settings);
+        return c;
+      });
+      return { hud: toHudState(chat, settings) };
+    }
+    // Preserve HUD if user is viewing a just-ended chat while WS briefly reconnected
+    if (ctx?.activeChatId) {
+      const existing = await loadOrCreateChat(ctx.activeChatId, null);
+      if (existing) return { hud: toHudState(existing, settings) };
+    }
+    return { hud: toHudState(null, settings) };
+  }
+
+  // 1b. Waiting queue, quick-skipper notice, or explicit pending-chat end
+  if (dir === "in" && payload.t === "wait") {
+    return { hud: toHudState(null, settings) };
+  }
+  if (dir === "in" && payload.t === "quick") {
+    const existing = ctx?.activeChatId ? await loadOrCreateChat(ctx.activeChatId, null) : null;
+    return { hud: toHudState(existing, settings) };
+  }
+  if (dir === "out" && payload.t === "end" && payload.k) {
+    const all = await getAllChats();
+    const pending = all.find((c) => c.sessionKey === payload.k && !c.endedAt);
+    if (pending) {
+      await finalizeChat(pending.id, "you_left", ts, settings);
+    }
+    return { hud: toHudState(null, settings) };
+  }
+
+  // 2. New pairing
+  if (dir === "in" && payload.t === "pair" && payload.i) {
+    if (ctx?.previousChatId) {
+      await finalizeChat(ctx.previousChatId, "you_skipped", ts, settings);
+    }
+    const chatId = makeChatId(sessionKey, payload.i);
+    const chat = await enqueue(chatId, async () => {
+      const c = await loadOrCreateChat(chatId, {
+        sessionKey,
+        pairId: payload.i,
+        country: payload.c || "XX",
+        myCountry,
+        startedAt: ts
+      });
+      if (typeof ctx?.nearMode === "boolean") c.nearMode = ctx.nearMode;
+      if (ctx?.quickQueue) c.quickQueue = true;
+      await persistIfEligible(c, settings);
+      return c;
+    });
+    return { hud: toHudState(chat, settings) };
+  }
+
+  // 3. User skipped, stopped, reported, or closed chat
+  if (dir === "out" && payload.t === "stop") {
+    const targetId = ctx?.activeChatId;
+    const ended = targetId ? await finalizeChat(targetId, "you_skipped", ts, settings) : null;
+    return { hud: toHudState(ended, settings) };
+  }
+  if (dir === "out" && (payload.t === "next" || payload.t === "report" || payload.t === "bye")) {
+    if (payload.t === "bye" && payload.soon) {
+      // Tab closing with 2-minute pending resume — keep chat open for potential resume
+      const existing = ctx?.activeChatId ? await loadOrCreateChat(ctx.activeChatId, null) : null;
+      return { hud: toHudState(existing, settings) };
+    }
+    const targetId = payload.i
+      ? makeChatId(sessionKey, payload.i)
+      : ctx?.activeChatId;
+    const reason =
+      payload.t === "report"
+        ? "you_reported"
+        : payload.t === "bye"
+          ? "you_left"
+          : "you_skipped";
+    if (targetId) {
+      await finalizeChat(targetId, reason, ts, settings);
+    }
+    return { hud: toHudState(null, settings) };
+  }
+
+  // 4. Messages, reactions, icebreakers, games, partner left
+  const pairId = payload.i || ctx?.activePairId;
+  if (!pairId) {
+    return { hud: toHudState(null, settings) };
+  }
+
+  const chatId = makeChatId(sessionKey, pairId);
+  const chat = await enqueue(chatId, async () => {
+    const existing = await loadOrCreateChat(chatId, {
+      sessionKey,
+      pairId,
+      country: ctx?.activeCountry || "XX",
+      myCountry,
+      startedAt: ts
+    });
+    const { chat: updated, changed } = applyMessageEvent(existing, { dir, ts, payload });
+    if (changed) {
+      await persistIfEligible(updated, settings);
+    }
+    return updated;
+  });
+
+  return { hud: toHudState(chat, settings) };
+}
+
+async function handleUpdateChatMeta({ chatId, patch, fallbackMeta }) {
+  const settings = await getSettings();
+  return enqueue(chatId, async () => {
+    const existing = await loadOrCreateChat(chatId, fallbackMeta);
+    if (!existing) return { error: "Chat not found" };
+
+    const updated = {
+      ...existing,
+      updatedAt: Date.now()
+    };
+    if (typeof patch.starred === "boolean") updated.starred = patch.starred;
+    if (typeof patch.title === "string") updated.title = patch.title.slice(0, 140);
+    if (typeof patch.notes === "string") updated.notes = patch.notes;
+    if (Array.isArray(patch.tags)) {
+      updated.tags = Array.from(
+        new Set(
+          patch.tags
+            .map((t) => String(t).trim().toLowerCase().replace(/^#+/, ""))
+            .filter(Boolean)
+            .slice(0, 20)
+        )
+      );
+    }
+
+    draftChats.set(chatId, updated);
+    await putChat(updated);
+    broadcast({ type: "CHAT_UPDATED", chat: updated }, true);
+    return { chat: updated, hud: toHudState(updated, settings) };
+  });
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  (async () => {
+    try {
+      switch (msg?.type) {
+        case "WS_EVENT": {
+          const res = await handleWsEvent(msg.event, msg.ctx);
+          sendResponse({ ok: true, ...res });
+          break;
+        }
+        case "GET_HUD_STATE": {
+          const settings = await getSettings();
+          const chat = msg.chatId ? await loadOrCreateChat(msg.chatId, null) : null;
+          sendResponse({ ok: true, hud: toHudState(chat, settings) });
+          break;
+        }
+        case "UPDATE_CHAT_META": {
+          const res = await handleUpdateChatMeta(msg);
+          sendResponse({ ok: !res.error, ...res });
+          break;
+        }
+        case "OPEN_JOURNAL": {
+          const winId = sender?.tab?.windowId;
+          if (msg.mode === "tab") {
+            await chrome.tabs.create({ url: chrome.runtime.getURL("src/ui/journal.html") });
+          } else if (winId !== undefined && chrome.sidePanel?.open) {
+            try {
+              await chrome.sidePanel.open({ windowId: winId });
+            } catch {
+              await chrome.tabs.create({ url: chrome.runtime.getURL("src/ui/journal.html") });
+            }
+          } else {
+            await chrome.tabs.create({ url: chrome.runtime.getURL("src/ui/journal.html") });
+          }
+          sendResponse({ ok: true });
+          break;
+        }
+        case "GET_ALL_DATA": {
+          const settings = await getSettings();
+          // Auto-clean stale 0-message chats saved before v1.0.1 (unless user explicitly chose "all")
+          if (settings.saveMode !== "all") {
+            await pruneEmptyChats("any");
+          }
+          // Auto-merge any duplicate chats/pairings caused by overtaken pre-v1.0.4 isolated worlds
+          await dedupeArchive();
+          // Auto-finalize stale "Live" chats left open after tab close (> 3 min idle)
+          const now = Date.now();
+          const STALE_MS = 3 * 60 * 1000;
+          const [rawChats, countryNotes, rawPairings] = await Promise.all([
+            getAllChats(),
+            getAllCountryNotes(),
+            getAllPairings()
+          ]);
+          for (const c of rawChats) {
+            if (!c.endedAt && now - (c.updatedAt || c.startedAt || 0) > STALE_MS) {
+              c.endedAt = c.updatedAt || c.startedAt || now;
+              c.endReason = c.endReason || "you_left";
+              await putChat(c);
+            }
+          }
+          for (const p of rawPairings) {
+            if (!p.endedAt && now - (p.updatedAt || p.startedAt || 0) > STALE_MS) {
+              p.endedAt = p.updatedAt || p.startedAt || now;
+              p.durationSec = Math.max(0, Math.round((p.endedAt - (p.startedAt || p.endedAt)) / 1000));
+              p.endReason = p.endReason || "you_left";
+              await putPairing(p);
+            }
+          }
+          sendResponse({ ok: true, chats: rawChats, countryNotes, pairings: rawPairings, settings });
+          break;
+        }
+        case "PRUNE_EMPTY": {
+          const settings = await getSettings();
+          const mode = msg.saveMode || settings.saveMode || "any";
+          const removed = await pruneEmptyChats(mode === "all" ? "any" : mode);
+          if (removed > 0) broadcast({ type: "DB_RELOAD" });
+          sendResponse({ ok: true, removed });
+          break;
+        }
+        case "DELETE_CHAT": {
+          draftChats.delete(msg.chatId);
+          await deleteChat(msg.chatId);
+          broadcast({ type: "CHAT_DELETED", chatId: msg.chatId });
+          sendResponse({ ok: true });
+          break;
+        }
+        case "SAVE_COUNTRY_NOTE": {
+          await saveCountryNote(msg.country, msg.notes);
+          broadcast({ type: "COUNTRY_NOTE_UPDATED", country: msg.country, notes: msg.notes });
+          sendResponse({ ok: true });
+          break;
+        }
+        case "SAVE_SETTINGS": {
+          const settings = await saveSettings(msg.settings || {});
+          broadcast({ type: "SETTINGS_UPDATED", settings }, true);
+          sendResponse({ ok: true, settings });
+          break;
+        }
+        case "IMPORT_BACKUP": {
+          const result = await importBackup(msg.data);
+          broadcast({ type: "DB_RELOAD" });
+          sendResponse({ ok: true, ...result });
+          break;
+        }
+        case "CLEAR_ALL": {
+          draftChats.clear();
+          await clearAllData();
+          broadcast({ type: "DB_RELOAD" });
+          sendResponse({ ok: true });
+          break;
+        }
+        default:
+          sendResponse({ ok: false, error: "Unknown message type" });
+      }
+    } catch (err) {
+      console.error("[TwoStrangers Journal]", err);
+      sendResponse({ ok: false, error: err?.message || String(err) });
+    }
+  })();
+
+  return true; // keep async response channel open
+});
