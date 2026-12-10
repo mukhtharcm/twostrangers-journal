@@ -1,17 +1,44 @@
+<div align="center">
+
+![Two Strangers — Country Journal](assets/social-preview.png)
+
 # Two Strangers — Country Journal
 
-A privacy-first, local-only Chrome Extension (Manifest V3) for **[twostrangers.xyz](https://twostrangers.xyz/)** that automatically logs your anonymous conversations, organizes them by country like a travel & culture journal, tracks pairing & skip patterns, and exports cleanly to Markdown, JSON, or CSV.
+**A local-only Chrome Extension for [twostrangers.xyz](https://twostrangers.xyz/) that logs your anonymous chats, organizes notes by country, and tracks skip & match patterns.**
 
-> **100% Local & Private:** Everything is stored locally in your browser's IndexedDB (`ts-country-journal-v1`). Zero external servers, zero analytics, zero tracking.
+[![Release](https://img.shields.io/github/v/release/mukhtharcm/twostrangers-journal?style=flat-square&color=e5262b)](https://github.com/mukhtharcm/twostrangers-journal/releases/latest)
+[![Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-181826?style=flat-square)](manifest.json)
+[![100% Local](https://img.shields.io/badge/Storage-100%25%20Local%20IndexedDB-1d8a4e?style=flat-square)](#privacy)
+[![License: MIT](https://img.shields.io/badge/License-MIT-5d5f74?style=flat-square)](LICENSE)
+
+[Download Latest Release](https://github.com/mukhtharcm/twostrangers-journal/releases/latest) · [Features](#features) · [Screenshots](#screenshots) · [Install](#install-chrome--brave--edge--arc)
+
+</div>
+
+---
+
+## Why?
+
+`twostrangers.xyz` pairs you with random people around the world — and wipes the chat the moment someone skips or closes the tab. If you enjoy learning about different countries, food, slang, and perspectives, **Country Journal** quietly keeps a private, searchable local archive in your browser without interrupting how the site works.
+
+## Screenshots
+
+### Country Journal & Full Chat Reader
+Browse conversations by country, search across messages and notes, jump to quoted replies, preserve emoji reactions & mini-games, and keep running **Country Notes** per country.
+
+![Country Journal 3-Pane View](assets/preview-journal.png)
+
+### Pairing & Skip Patterns
+Empty 0-message skips stay out of your readable Chat Journal, while every pairing & skip is tracked in a dedicated **Patterns** tab (talk rate vs. instant-skip rate by country, 24-hour time-of-day chart, and skip direction).
+
+![Skip & Match Patterns View](assets/preview-patterns.png)
 
 ## Features
 
-- **Automatic WebSocket Capture:** Passively mirrors `twostrangers.xyz/ws` frames in the `MAIN` world (`document_start`) — never loses messages past the site's 300-bubble DOM limit, accurately maps reply quotes in both directions, preserves emoji reactions, icebreaker questions, and all 6 built-in mini-games (Would You Rather, Mind Meld, Connect 4, Tic-Tac-Toe, Rock Paper Scissors, Memory), and auto-reattaches across reloads.
-- **Read Any Specific Chat:** Browse all conversations or filter by country, starred, noted, tag, or full-text search across messages and notes. Click any chat to read the full bubble transcript, jump to quoted replies, and edit titles, tags, or notes.
-- **Country Journal & Dossier Notes:** Every country you've talked with gets its own entry with flag, chat count, and a running **Country Notes** dossier so you can gather everything you learn about each country across chats.
-- **Skip & Match Patterns Tab:** Keeps empty 0-message skips out of your readable Chat Journal while recording lightweight telemetry for every pairing in a separate **Patterns** view — including talk rate vs. instant-skip rate by country, 24-hour time-of-day chart, skip direction (`They skipped` vs `You skipped`), and median skip duration.
-- **In-Page Companion HUD:** Unobtrusive Shadow DOM pill on `twostrangers.xyz` showing live recording status, message count, 1-click **Star**, **Quick Note & Tags** popover, and a button to open the Journal Side Panel.
-- **Side Panel + Full-Page Tab:** Click the extension icon to open Chrome's Side Panel beside `twostrangers.xyz`, or click the expand button (`↗`) for a full 3-pane desktop journal.
+- **Automatic WebSocket Capture:** Passively mirrors `twostrangers.xyz/ws` frames in the `MAIN` world (`document_start`) — never loses messages past the site's 300-bubble DOM limit, accurately maps reply quotes in both directions, and captures emoji reactions, icebreaker questions, and all 6 built-in mini-games (Would You Rather, Mind Meld, Connect 4, Tic-Tac-Toe, Rock Paper Scissors, Memory).
+- **Read Any Specific Chat:** Filter by country, starred, noted, tag, or full-text search; click any conversation to read the full transcript and edit its title, tags, or takeaways.
+- **Side Panel + Full-Page Tab:** Click the extension icon to open Chrome's native Side Panel right beside `twostrangers.xyz`, or click the expand button (`↗`) for the full 3-pane desktop view.
+- **In-Page Companion HUD:** Subtle Shadow DOM pill on `twostrangers.xyz` showing live recording status, message count, 1-click **Star**, **Quick Note & Tags** popover, and a button to open the Journal.
 - **Export, Backup & AI Summary Helper:**
   - Export any single chat or filtered archive as Obsidian/Notion-ready **Markdown (`.md`)** with YAML frontmatter.
   - Export/import lossless **JSON backups** (merges cleanly without duplicates) or **CSV** (separate exports for chats and pairings/skip telemetry).
@@ -19,19 +46,24 @@ A privacy-first, local-only Chrome Extension (Manifest V3) for **[twostrangers.x
 
 ## Install (Chrome / Brave / Edge / Arc)
 
-1. Download the latest release ZIP from the **[Releases](https://github.com/mukhtharcm/twostrangers-journal/releases)** page and unzip it (or clone this repo).
+1. Download the latest `.zip` from the **[Releases](https://github.com/mukhtharcm/twostrangers-journal/releases/latest)** page and unzip it (or `git clone` this repo).
 2. Open `chrome://extensions` in your browser.
-3. Enable **Developer mode** (toggle in the top-right corner).
+3. Turn on **Developer mode** (toggle in the top-right corner).
 4. Click **Load unpacked** and select the unzipped `twostrangers-journal` folder.
-5. Pin **Two Strangers — Country Journal** to your toolbar for quick access to the Side Panel.
-6. Open **[twostrangers.xyz](https://twostrangers.xyz/)** (refresh if already open) and start chatting — your conversations will be logged automatically.
+5. Pin **Two Strangers — Country Journal** to your toolbar for 1-click Side Panel access.
+6. Open **[twostrangers.xyz](https://twostrangers.xyz/)** (refresh once if already open) and start chatting — conversations log automatically.
 
 ## Permissions
 
-- `storage` — Persist local extension preferences.
-- `sidePanel` — Display the Country Journal inside Chrome's native Side Panel.
-- `scripting` — Automatically re-attach the HUD bridge to open `twostrangers.xyz` tabs after extension updates/reloads.
-- Host access (`https://twostrangers.xyz/*`) — Strictly scoped to `twostrangers.xyz` only; does not run on any other website.
+- `storage` — Persist local extension settings.
+- `sidePanel` — Show the Country Journal in Chrome's Side Panel.
+- `scripting` — Automatically re-attach the bridge to open `twostrangers.xyz` tabs after extension updates/reloads.
+- Host access (`https://twostrangers.xyz/*`) — Strictly scoped to `twostrangers.xyz` only; does not run on any other site.
+
+## Privacy
+
+- **100% local:** All chats, notes, tags, and pairing patterns stay inside your browser's local IndexedDB (`ts-country-journal-v1`). Nothing is ever sent to any external server.
+- Please keep exported logs strictly personal and private — `twostrangers.xyz` is built for anonymous conversations.
 
 ## Project Structure
 
@@ -44,10 +76,6 @@ A privacy-first, local-only Chrome Extension (Manifest V3) for **[twostrangers.x
 - `src/shared/countries.js` — ISO-2 country names, flag emojis, and region grouping
 - `src/shared/exporter.js` — Markdown, JSON, CSV, and Copy-for-AI formatters
 - `src/ui/journal.{html,css,js}` — Responsive Country Journal & Patterns UI (Side Panel and full-page tab)
-
-## Privacy Note
-
-Please keep exported chat logs personal and private. `twostrangers.xyz` is designed for anonymous conversations — this extension is intended strictly as a personal learning journal and never transmits or shares your logs anywhere.
 
 ## License
 
