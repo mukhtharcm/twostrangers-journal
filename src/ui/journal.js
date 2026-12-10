@@ -26,13 +26,7 @@ import {
   extractHighlights
 } from "../shared/analytics.js";
 import { renderWorldMap, exportWorldMapPng } from "./world-map.js";
-
-/** Fallback openers when the saved settings have none. */
-const DEFAULT_OPENERS = [
-  "Hey! What's something only locals do where you're from?",
-  "Hi! What should I try eating from your country first?",
-  "Hello from India 👋 what's the weather like where you are?"
-];
+import { DEFAULT_OPENERS } from "../shared/db.js";
 
 const RELEASES_URL =
   "https://api.github.com/repos/mukhtharcm/twostrangers-journal/releases/latest";
@@ -1805,10 +1799,10 @@ function renderOpeners() {
     const row = document.createElement("div");
     row.className = "opener-row";
 
-    const input = document.createElement("input");
-    input.type = "text";
+    const input = document.createElement("textarea");
+    input.rows = Math.min(3, Math.max(1, text.split("\n").length));
     input.value = text;
-    input.maxLength = 140;
+    input.maxLength = 240;
     input.title = text;
     input.setAttribute("aria-label", `Opener ${index + 1}`);
     input.addEventListener("change", () => {
