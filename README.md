@@ -46,12 +46,21 @@ Empty 0-message skips stay out of your readable Chat Journal, while every pairin
 
 ## Install (Chrome / Brave / Edge / Arc)
 
-1. Download the latest `.zip` from the **[Releases](https://github.com/mukhtharcm/twostrangers-journal/releases/latest)** page and unzip it (or `git clone` this repo).
+1. Download the latest `.zip` from the **[Releases](https://github.com/mukhtharcm/twostrangers-journal/releases/latest)** page and unzip it (or `git clone https://github.com/mukhtharcm/twostrangers-journal.git`).
 2. Open `chrome://extensions` in your browser.
 3. Turn on **Developer mode** (toggle in the top-right corner).
 4. Click **Load unpacked** and select the unzipped `twostrangers-journal` folder.
 5. Pin **Two Strangers — Country Journal** to your toolbar for 1-click Side Panel access.
 6. Open **[twostrangers.xyz](https://twostrangers.xyz/)** (refresh once if already open) and start chatting — conversations log automatically.
+
+## Updating (Without Losing Your Data)
+
+Because this is an unpacked extension, Chrome won’t auto-update it. To update to a newer release while keeping all your saved chats, notes, and patterns:
+
+- **If you installed via `git clone`:** run `git pull` inside the folder, then click **Reload (↻)** on `chrome://extensions`.
+- **If you installed via `.zip`:** download the new release `.zip`, unzip it **over the exact same folder** (replace files in-place), then click **Reload (↻)** on `chrome://extensions`.
+
+> **Tip:** Click **Reload (↻)** — **not** Remove. Removing an unpacked extension wipes its local IndexedDB storage. You can also save a safety snapshot anytime via **Export → JSON Backup**.
 
 ## Permissions
 
