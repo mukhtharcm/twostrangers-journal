@@ -56,6 +56,7 @@
 
   let popoverOpen = false;
   let openersOpen = false;
+  let glanceOpen = false;
   let saveDebounce = null;
   let pendingMetaFlush = null;
   let eventQueue = Promise.resolve();
@@ -262,6 +263,7 @@
       ctx.activeChatId = makeChatId(ctx.sessionKey, payload.i);
       popoverOpen = false;
       openersOpen = false;
+      glanceOpen = false;
     } else if (dir === "out" && (payload.t === "next" || payload.t === "report")) {
       flushPendingMeta();
       if (typeof payload.near === "boolean") ctx.nearMode = payload.near;
@@ -272,6 +274,7 @@
       ctx.activeChatId = null;
       popoverOpen = false;
       openersOpen = false;
+      glanceOpen = false;
       dispatchWsEvent({ dir, ts, payload }, snapCtx);
       return;
     }
@@ -423,10 +426,18 @@
           display: inline-flex;
           align-items: center;
           gap: 6px;
-          padding-right: 4px;
+          padding: 3px 6px 3px 4px;
+          border-radius: 999px;
           color: var(--dim);
           font-weight: 500;
           white-space: nowrap;
+          transition: background 0.14s ease, color 0.14s ease;
+        }
+        .status.clickable { cursor: pointer; }
+        .status.clickable:hover,
+        .status.clickable.active {
+          background: color-mix(in srgb, var(--ink) 7%, transparent);
+          color: var(--ink);
         }
         .dot {
           width: 7px;
@@ -485,6 +496,50 @@
         }
         .pop[hidden] { display: none !important; }
         .pop.openers { width: 320px; }
+        .pop.glance { width: 300px; }
+        .tz-list {
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+          max-height: 240px;
+          overflow-y: auto;
+        }
+        .tz-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          padding: 6px 8px;
+          border-radius: 9px;
+          border: 1px solid transparent;
+          font-size: 12px;
+        }
+        .tz-row.primary {
+          background: color-mix(in srgb, var(--ink) 5%, transparent);
+          border-color: var(--line);
+        }
+        .tz-left {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          min-width: 0;
+        }
+        .tz-icon { font-size: 12px; flex: none; }
+        .tz-label {
+          color: var(--ink);
+          font-weight: 500;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .tz-row.primary .tz-label { font-weight: 700; }
+        .tz-time {
+          font-weight: 700;
+          font-variant-numeric: tabular-nums;
+          color: var(--ink);
+          white-space: nowrap;
+          flex: none;
+        }
 
         /* Live country glance badge (local time · New!/Met N×) */
         .glance-badge {
@@ -613,6 +668,17 @@
           </button>
         </div>
 
+        <div class="pop glance" id="glance-pop" hidden>
+          <div class="pop-head">
+            <span id="glance-title">Local times</span>
+            <span class="pop-sub" id="glance-sub"></span>
+          </div>
+          <div class="tz-list" id="glance-tz-list"></div>
+          <div class="pop-foot">
+            <span id="glance-foot">Live local time</span>
+          </div>
+        </div>
+
         <div class="pop openers" id="openers-pop" hidden>
           <div class="pop-head">
             <span>Quick openers</span>
@@ -651,6 +717,11 @@
       dot: shadow.getElementById("dot"),
       statusText: shadow.getElementById("status-text"),
       glanceBadge: shadow.getElementById("glance-badge"),
+      glancePop: shadow.getElementById("glance-pop"),
+      glanceTitle: shadow.getElementById("glance-title"),
+      glanceSub: shadow.getElementById("glance-sub"),
+      glanceTzList: shadow.getElementById("glance-tz-list"),
+      glanceFoot: shadow.getElementById("glance-foot"),
       openersBtn: shadow.getElementById("openers-btn"),
       openersPop: shadow.getElementById("openers-pop"),
       openersList: shadow.getElementById("openers-list"),
@@ -678,7 +749,10 @@
     els.openersBtn.addEventListener("click", () => {
       if (!hudState.chatId) return;
       openersOpen = !openersOpen;
-      if (openersOpen) popoverOpen = false;
+      if (openersOpen) {
+        popoverOpen = false;
+        glanceOpen = false;
+      }
       renderOpeners();
       renderHud(false);
     });
@@ -690,7 +764,10 @@
     els.noteBtn.addEventListener("click", () => {
       if (!hudState.chatId) return;
       popoverOpen = !popoverOpen;
-      if (popoverOpen) openersOpen = false;
+      if (popoverOpen) {
+        openersOpen = false;
+        glanceOpen = false;
+      }
       renderHud(false);
       if (popoverOpen) els.notesInput.focus();
     });
@@ -704,7 +781,18 @@
     });
 
     els.status.addEventListener("click", () => {
-      if (hudState.disconnected) window.location.reload();
+      if (hudState.disconnected) {
+        window.location.reload();
+        return;
+      }
+      if (!hudState.chatId || !hudState.glance?.zones?.length) return;
+      glanceOpen = !glanceOpen;
+      if (glanceOpen) {
+        popoverOpen = false;
+        openersOpen = false;
+        renderGlancePopover();
+      }
+      renderHud(false);
     });
 
     els.openTabBtn.addEventListener("click", () => {
@@ -750,6 +838,7 @@
     // Prevent twostrangers global keyboard shortcuts from hijacking typing inside our popovers
     els.pop.addEventListener("keydown", (e) => e.stopPropagation());
     els.openersPop.addEventListener("keydown", (e) => e.stopPropagation());
+    els.glancePop.addEventListener("keydown", (e) => e.stopPropagation());
 
     if (!headerMq) {
       try {
@@ -825,6 +914,63 @@
     }
   }
 
+  function formatLiveZone(tz, fallbackTime, fallbackDaytime) {
+    if (!tz) return { time: fallbackTime || "", isDaytime: Boolean(fallbackDaytime) };
+    try {
+      const now = new Date();
+      const time = new Intl.DateTimeFormat("en-US", {
+        timeZone: tz,
+        hour: "numeric",
+        minute: "2-digit",
+        hour12: true
+      }).format(now);
+      const hour = Number(
+        new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", hour12: false }).format(now)
+      ) % 24;
+      return { time, isDaytime: Number.isFinite(hour) ? hour >= 6 && hour < 19 : Boolean(fallbackDaytime) };
+    } catch {
+      return { time: fallbackTime || "", isDaytime: Boolean(fallbackDaytime) };
+    }
+  }
+
+  function renderGlancePopover() {
+    if (!els) return;
+    const glance = hudState.glance;
+    const zones = Array.isArray(glance?.zones) ? glance.zones : [];
+    els.glanceTitle.textContent = `${flagEmoji(hudState.country)} ${safeCountryName(hudState.country)}`;
+    els.glanceSub.textContent = zones.length > 1
+      ? `${zones.length} timezones`
+      : glance?.badgeText || "Local time";
+
+    els.glanceTzList.innerHTML = "";
+    for (const z of zones) {
+      const live = formatLiveZone(z.tz, z.time, z.isDaytime);
+      const row = document.createElement("div");
+      row.className = `tz-row${z.isPrimary ? " primary" : ""}`;
+
+      const left = document.createElement("span");
+      left.className = "tz-left";
+      const icon = document.createElement("span");
+      icon.className = "tz-icon";
+      icon.textContent = live.isDaytime ? "☀️" : "🌙";
+      const label = document.createElement("span");
+      label.className = "tz-label";
+      label.textContent = z.label || z.tz;
+      left.append(icon, label);
+
+      const time = document.createElement("span");
+      time.className = "tz-time";
+      time.textContent = live.time;
+
+      row.append(left, time);
+      els.glanceTzList.appendChild(row);
+    }
+
+    els.glanceFoot.textContent = zones.length > 1
+      ? `Site shares country only · ${glance?.badgeText || "live local times"}`
+      : `Capital: ${glance?.capital || safeCountryName(hudState.country)} · live local time`;
+  }
+
   function isWideHeader() {
     try {
       return !window.matchMedia("(max-width: 1120px)").matches;
@@ -853,6 +999,9 @@
     els.glanceBadge.textContent = "";
     els.glanceBadge.className = "glance-badge";
     els.status.title = "Two Strangers Country Journal";
+    const canShowGlance = Boolean(hasChat && !hudState.disconnected && hudState.glance?.zones?.length);
+    els.status.classList.toggle("clickable", canShowGlance || Boolean(hudState.disconnected));
+    els.status.classList.toggle("active", glanceOpen && canShowGlance);
 
     if (hudState.disconnected) {
       els.dot.classList.add("paused");
@@ -870,7 +1019,16 @@
         : `${flag} ${count} msg${count === 1 ? "" : "s"}`;
       if (glance) {
         // Wide header has room for local time; narrow keeps the compact count only.
-        if (isWideHeader() && glance.timeStr) label += ` · ${glance.timeStr}`;
+        // Clicking the status pill opens all local times on any viewport.
+        let pillTime = glance.timeStr;
+        const primaryZone = Array.isArray(glance.zones)
+          ? glance.zones.find((z) => z.isPrimary) || glance.zones[0]
+          : null;
+        if (primaryZone?.tz) {
+          const live = formatLiveZone(primaryZone.tz, primaryZone.time, primaryZone.isDaytime);
+          if (live.time) pillTime = glance.isMultiTz ? `~${live.time}` : live.time;
+        }
+        if (isWideHeader() && pillTime) label += ` · ${pillTime}`;
         els.status.title = glance.tooltip || "";
         if (glance.badgeText) {
           els.glanceBadge.textContent = glance.badgeText;
@@ -886,9 +1044,12 @@
     if (!hasChat) {
       popoverOpen = false;
       openersOpen = false;
+      glanceOpen = false;
     }
+    if (glanceOpen && canShowGlance) renderGlancePopover();
     els.pop.hidden = !popoverOpen;
     els.openersPop.hidden = !openersOpen;
+    els.glancePop.hidden = !(glanceOpen && canShowGlance);
 
     if (hasChat) {
       els.popCountry.textContent = `${flagEmoji(hudState.country)} ${safeCountryName(hudState.country)}`;

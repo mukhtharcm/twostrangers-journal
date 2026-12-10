@@ -271,6 +271,117 @@ const UNKNOWN_CODES = new Set(["XX", "T1"]);
 const META_KEYS = new Set(Object.keys(COUNTRY_META));
 
 /**
+ * Populated regional timezones for countries that span more than one timezone.
+ * Ordered in a natural geographic progression; the primary zone in COUNTRY_META
+ * is always included so callers can highlight it.
+ */
+export const COUNTRY_TIMEZONES = {
+  US: [
+    { label: "New York (Eastern)", tz: "America/New_York" },
+    { label: "Chicago (Central)", tz: "America/Chicago" },
+    { label: "Denver (Mountain)", tz: "America/Denver" },
+    { label: "Los Angeles (Pacific)", tz: "America/Los_Angeles" },
+    { label: "Anchorage (Alaska)", tz: "America/Anchorage" },
+    { label: "Honolulu (Hawaii)", tz: "Pacific/Honolulu" }
+  ],
+  CA: [
+    { label: "St. John's (Newfoundland)", tz: "America/St_Johns" },
+    { label: "Halifax (Atlantic)", tz: "America/Halifax" },
+    { label: "Toronto (Eastern)", tz: "America/Toronto" },
+    { label: "Winnipeg (Central)", tz: "America/Winnipeg" },
+    { label: "Edmonton (Mountain)", tz: "America/Edmonton" },
+    { label: "Vancouver (Pacific)", tz: "America/Vancouver" }
+  ],
+  MX: [
+    { label: "Cancún (Eastern)", tz: "America/Cancun" },
+    { label: "Mexico City (Central)", tz: "America/Mexico_City" },
+    { label: "Hermosillo (Mountain)", tz: "America/Hermosillo" },
+    { label: "Tijuana (Pacific)", tz: "America/Tijuana" }
+  ],
+  BR: [
+    { label: "Fernando de Noronha", tz: "America/Noronha" },
+    { label: "São Paulo (Brasília)", tz: "America/Sao_Paulo" },
+    { label: "Manaus (Amazon)", tz: "America/Manaus" },
+    { label: "Rio Branco (Acre)", tz: "America/Rio_Branco" }
+  ],
+  RU: [
+    { label: "Kaliningrad", tz: "Europe/Kaliningrad" },
+    { label: "Moscow", tz: "Europe/Moscow" },
+    { label: "Samara", tz: "Europe/Samara" },
+    { label: "Yekaterinburg", tz: "Asia/Yekaterinburg" },
+    { label: "Omsk", tz: "Asia/Omsk" },
+    { label: "Krasnoyarsk", tz: "Asia/Krasnoyarsk" },
+    { label: "Irkutsk", tz: "Asia/Irkutsk" },
+    { label: "Yakutsk", tz: "Asia/Yakutsk" },
+    { label: "Vladivostok", tz: "Asia/Vladivostok" },
+    { label: "Kamchatka", tz: "Asia/Kamchatka" }
+  ],
+  AU: [
+    { label: "Sydney / Melbourne", tz: "Australia/Sydney" },
+    { label: "Brisbane", tz: "Australia/Brisbane" },
+    { label: "Adelaide", tz: "Australia/Adelaide" },
+    { label: "Darwin", tz: "Australia/Darwin" },
+    { label: "Perth", tz: "Australia/Perth" }
+  ],
+  ID: [
+    { label: "Jakarta (WIB)", tz: "Asia/Jakarta" },
+    { label: "Bali / Makassar (WITA)", tz: "Asia/Makassar" },
+    { label: "Jayapura (WIT)", tz: "Asia/Jayapura" }
+  ],
+  CD: [
+    { label: "Kinshasa (West)", tz: "Africa/Kinshasa" },
+    { label: "Lubumbashi (East)", tz: "Africa/Lubumbashi" }
+  ],
+  ES: [
+    { label: "Madrid (Mainland)", tz: "Europe/Madrid" },
+    { label: "Canary Islands", tz: "Atlantic/Canary" }
+  ],
+  PT: [
+    { label: "Lisbon (Mainland)", tz: "Europe/Lisbon" },
+    { label: "Azores", tz: "Atlantic/Azores" }
+  ],
+  CL: [
+    { label: "Santiago (Mainland)", tz: "America/Santiago" },
+    { label: "Easter Island", tz: "Pacific/Easter" }
+  ],
+  EC: [
+    { label: "Quito (Mainland)", tz: "America/Guayaquil" },
+    { label: "Galápagos", tz: "Pacific/Galapagos" }
+  ],
+  MN: [
+    { label: "Ulaanbaatar (East)", tz: "Asia/Ulaanbaatar" },
+    { label: "Hovd (West)", tz: "Asia/Hovd" }
+  ],
+  NZ: [
+    { label: "Auckland (Mainland)", tz: "Pacific/Auckland" },
+    { label: "Chatham Islands", tz: "Pacific/Chatham" }
+  ],
+  GL: [
+    { label: "Nuuk (West)", tz: "America/Nuuk" },
+    { label: "Ittoqqortoormiit (East)", tz: "America/Scoresbysund" },
+    { label: "Thule (North)", tz: "America/Thule" }
+  ],
+  PG: [
+    { label: "Port Moresby", tz: "Pacific/Port_Moresby" },
+    { label: "Bougainville", tz: "Pacific/Bougainville" }
+  ],
+  FM: [
+    { label: "Pohnpei", tz: "Pacific/Pohnpei" },
+    { label: "Chuuk", tz: "Pacific/Chuuk" }
+  ],
+  KI: [
+    { label: "Tarawa (Gilbert)", tz: "Pacific/Tarawa" },
+    { label: "Kanton (Phoenix)", tz: "Pacific/Kanton" },
+    { label: "Kiritimati (Line)", tz: "Pacific/Kiritimati" }
+  ],
+  PF: [
+    { label: "Tahiti", tz: "Pacific/Tahiti" },
+    { label: "Marquesas", tz: "Pacific/Marquesas" },
+    { label: "Gambier", tz: "Pacific/Gambier" }
+  ]
+};
+
+/**
  * Normalize any input to a 2-letter uppercase country code, or "".
  * @param {unknown} code
  * @returns {string}
@@ -294,6 +405,61 @@ export function getCountryMeta(code) {
   return { code: norm, tz: meta.tz, capital: meta.capital };
 }
 
+function formatZoneAt(tz, date) {
+  const twelveHour = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true
+  });
+  const time = twelveHour.format(date);
+
+  const twentyFourHour = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    hour: "numeric",
+    hour12: false
+  });
+  // Some ICU builds emit "24" for midnight even with hour12: false.
+  const hour = Number(twentyFourHour.format(date)) % 24;
+  if (!Number.isFinite(hour)) return null;
+
+  return {
+    time,
+    hour,
+    isDaytime: hour >= 6 && hour < 19
+  };
+}
+
+/**
+ * Signed UTC offset in minutes for an IANA timezone at a given Date.
+ * Used only to sort earliest -> latest local time for multi-tz ranges.
+ */
+function zoneOffsetMinutes(tz, date) {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false
+    }).formatToParts(date);
+    const get = (type) => Number(parts.find((p) => p.type === type)?.value || 0);
+    const wallUtc = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour") % 24, get("minute"));
+    const baseUtc = Date.UTC(
+      date.getUTCFullYear(),
+      date.getUTCMonth(),
+      date.getUTCDate(),
+      date.getUTCHours(),
+      date.getUTCMinutes()
+    );
+    return Math.round((wallUtc - baseUtc) / 60000);
+  } catch {
+    return 0;
+  }
+}
+
 /**
  * Local time in a country's primary timezone. Never throws.
  * @param {unknown} code
@@ -307,27 +473,13 @@ export function getCountryLocalTime(code, now = Date.now()) {
     const date = new Date(now);
     if (Number.isNaN(date.getTime())) return null;
 
-    const twelveHour = new Intl.DateTimeFormat("en-US", {
-      timeZone: meta.tz,
-      hour: "numeric",
-      minute: "2-digit",
-      hour12: true
-    });
-    const time = twelveHour.format(date);
-
-    const twentyFourHour = new Intl.DateTimeFormat("en-US", {
-      timeZone: meta.tz,
-      hour: "numeric",
-      hour12: false
-    });
-    // Some ICU builds emit "24" for midnight even with hour12: false.
-    const hour = Number(twentyFourHour.format(date)) % 24;
-    if (!Number.isFinite(hour)) return null;
+    const formatted = formatZoneAt(meta.tz, date);
+    if (!formatted) return null;
 
     return {
-      time,
-      hour,
-      isDaytime: hour >= 6 && hour < 19,
+      time: formatted.time,
+      hour: formatted.hour,
+      isDaytime: formatted.isDaytime,
       tz: meta.tz,
       capital: meta.capital
     };
@@ -337,11 +489,49 @@ export function getCountryLocalTime(code, now = Date.now()) {
 }
 
 /**
+ * All populated local times for a country (1 entry for single-zone countries,
+ * multiple entries for multi-timezone countries). Never throws.
+ * @param {unknown} code
+ * @param {number} [now]
+ * @returns {Array<{ label: string, tz: string, time: string, hour: number, isDaytime: boolean, isPrimary: boolean }>}
+ */
+export function getCountryTimezones(code, now = Date.now()) {
+  const meta = getCountryMeta(code);
+  if (!meta) return [];
+  try {
+    const date = new Date(now);
+    if (Number.isNaN(date.getTime())) return [];
+
+    const defs = COUNTRY_TIMEZONES[meta.code] || [{ label: meta.capital, tz: meta.tz }];
+    const out = [];
+    for (const def of defs) {
+      try {
+        const formatted = formatZoneAt(def.tz, date);
+        if (!formatted) continue;
+        out.push({
+          label: def.label,
+          tz: def.tz,
+          time: formatted.time,
+          hour: formatted.hour,
+          isDaytime: formatted.isDaytime,
+          isPrimary: def.tz === meta.tz
+        });
+      } catch {
+        // Skip any zone unsupported by an unusual runtime ICU build.
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Compact glance model for the floating HUD pill. Never throws.
  * @param {unknown} code
  * @param {number} [priorChatCount]
  * @param {number} [now]
- * @returns {{ timeStr: string, isDaytime: boolean, capital: string, badgeText: string, isNew: boolean, tooltip: string }}
+ * @returns {{ timeStr: string, isDaytime: boolean, capital: string, badgeText: string, isNew: boolean, isMultiTz: boolean, timeRange: string, zones: Array<object>, tooltip: string }}
  */
 export function formatCountryGlance(code, priorChatCount = 0, now = Date.now()) {
   const count = Number(priorChatCount);
@@ -357,16 +547,40 @@ export function formatCountryGlance(code, priorChatCount = 0, now = Date.now()) 
       capital: "",
       badgeText,
       isNew,
+      isMultiTz: false,
+      timeRange: "",
+      zones: [],
       tooltip: "Unknown country"
     };
   }
 
+  const zones = getCountryTimezones(code, now);
+  const isMultiTz = zones.length > 1;
+  let timeRange = "";
+  if (isMultiTz) {
+    const date = new Date(now);
+    const sorted = [...zones].sort((a, b) => zoneOffsetMinutes(a.tz, date) - zoneOffsetMinutes(b.tz, date));
+    const earliest = sorted[0]?.time;
+    const latest = sorted[sorted.length - 1]?.time;
+    if (earliest && latest && earliest !== latest) {
+      timeRange = `${earliest}–${latest}`;
+    }
+  }
+
+  const visitLabel = isNew ? "New country!" : `Met ${visits}×`;
+  const tooltip = isMultiTz
+    ? `${local.capital} · ${local.time}${timeRange ? ` (${zones.length} zones: ${timeRange})` : ` (${zones.length} zones)`} · ${visitLabel} · Click for all times`
+    : `${local.capital} · ${local.time} local · ${visitLabel}`;
+
   return {
-    timeStr: local.time,
+    timeStr: isMultiTz ? `~${local.time}` : local.time,
     isDaytime: local.isDaytime,
     capital: local.capital,
     badgeText,
     isNew,
-    tooltip: `${local.capital} · ${local.time} local · ${isNew ? "New country!" : `Met ${visits}×`}`
+    isMultiTz,
+    timeRange,
+    zones,
+    tooltip
   };
 }

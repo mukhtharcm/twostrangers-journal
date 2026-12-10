@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 
 import {
   COUNTRY_META,
+  COUNTRY_TIMEZONES,
   getCountryMeta,
   getCountryLocalTime,
+  getCountryTimezones,
   formatCountryGlance
 } from "../src/shared/country-meta.js";
 
@@ -156,7 +158,54 @@ test("formatCountryGlance shows Met 3× for three prior chats", () => {
   const glance = formatCountryGlance("ZW", 3, Date.UTC(2026, 0, 5, 4, 34));
   assert.equal(glance.badgeText, "Met 3×");
   assert.equal(glance.isNew, false);
+  assert.equal(glance.isMultiTz, false);
+  assert.equal(glance.timeRange, "");
+  assert.equal(glance.zones.length, 1);
   assert.equal(glance.tooltip, "Harare · 6:34 AM local · Met 3×");
+});
+
+test("COUNTRY_TIMEZONES entries all have valid IANA zones and include the country's primary tz", () => {
+  for (const [code, defs] of Object.entries(COUNTRY_TIMEZONES)) {
+    assert.ok(COUNTRY_META[code], `${code} missing from COUNTRY_META`);
+    assert.ok(defs.length >= 2, `${code} should have >=2 zones`);
+    assert.ok(
+      defs.some((d) => d.tz === COUNTRY_META[code].tz),
+      `${code} primary tz ${COUNTRY_META[code].tz} must be listed in COUNTRY_TIMEZONES`
+    );
+    for (const d of defs) {
+      assert.ok(d.label && d.label.trim().length > 0, `${code} zone missing label`);
+      assert.doesNotThrow(() => new Intl.DateTimeFormat("en-US", { timeZone: d.tz }), `${code}:${d.tz}`);
+    }
+  }
+});
+
+test("getCountryTimezones returns all zones for multi-tz US and 1 zone for JP", () => {
+  const us = getCountryTimezones("US", FIXED_EPOCH);
+  assert.equal(us.length, 6);
+  const ny = us.find((z) => z.tz === "America/New_York");
+  const la = us.find((z) => z.tz === "America/Los_Angeles");
+  const hi = us.find((z) => z.tz === "Pacific/Honolulu");
+  assert.ok(ny && ny.isPrimary && ny.time === "4:34 PM");
+  assert.ok(la && !la.isPrimary && la.time === "1:34 PM");
+  assert.ok(hi && !hi.isPrimary && hi.time === "11:34 AM");
+
+  const jp = getCountryTimezones("JP", FIXED_EPOCH);
+  assert.equal(jp.length, 1);
+  assert.equal(jp[0].label, "Tokyo");
+  assert.equal(jp[0].isPrimary, true);
+  assert.equal(jp[0].time, "6:34 AM");
+
+  assert.deepEqual(getCountryTimezones("XX", FIXED_EPOCH), []);
+});
+
+test("formatCountryGlance prefixes ~ and exposes timeRange + all zones for multi-tz countries", () => {
+  const us = formatCountryGlance("US", 2, FIXED_EPOCH);
+  assert.equal(us.isMultiTz, true);
+  assert.equal(us.timeStr, "~4:34 PM");
+  assert.equal(us.timeRange, "11:34 AM–4:34 PM");
+  assert.equal(us.zones.length, 6);
+  assert.ok(us.tooltip.includes("6 zones: 11:34 AM–4:34 PM"));
+  assert.ok(us.tooltip.includes("Click for all times"));
 });
 
 test("formatCountryGlance defaults priorChatCount to 0", () => {
@@ -184,9 +233,12 @@ test("formatCountryGlance returns the full documented shape", () => {
     "badgeText",
     "capital",
     "isDaytime",
+    "isMultiTz",
     "isNew",
+    "timeRange",
     "timeStr",
-    "tooltip"
+    "tooltip",
+    "zones"
   ]);
   assert.equal(glance.capital, "New Delhi");
   assert.equal(glance.badgeText, "Met 1×");
