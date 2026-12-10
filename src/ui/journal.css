@@ -183,8 +183,9 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .workspace {
   flex: 1;
   min-height: 0;
+  min-width: 0;
   display: grid;
-  grid-template-columns: 230px 330px 1fr;
+  grid-template-columns: 230px 330px minmax(0, 1fr);
 }
 
 /* Left Rail */
@@ -308,6 +309,8 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .list-toolbar {
@@ -490,6 +493,8 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
+  overflow: hidden;
   background: var(--bg);
 }
 
@@ -531,8 +536,10 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .reader-content {
   flex: 1;
   min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .reader-head {
@@ -543,6 +550,7 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
 }
 
 .back-btn {
@@ -653,7 +661,9 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 .transcript {
   flex: 1;
   min-height: 0;
+  min-width: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 16px 20px 28px;
   display: flex;
   flex-direction: column;
@@ -665,18 +675,22 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   flex-direction: column;
   align-items: flex-start;
   max-width: min(82%, 520px);
+  min-width: 0;
 }
 .msg-row.me { align-self: flex-end; align-items: flex-end; }
 .msg-row:not(.me) + .msg-row.me,
 .msg-row.me + .msg-row:not(.me) { margin-top: 8px; }
 
 .bubble {
+  max-width: 100%;
+  min-width: 0;
   padding: 9px 13px;
   border-radius: 18px;
   background: var(--card);
   color: var(--ink);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  word-break: break-word;
   font-family: var(--body), var(--emoji);
   font-size: 14.5px;
   line-height: 1.42;
@@ -703,6 +717,8 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   font-size: 12.5px;
   opacity: 0.78;
   cursor: pointer;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .quote-box:hover { opacity: 1; }
 
@@ -1026,14 +1042,26 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
   .topbar-stats { display: none; }
   .btn-lbl { display: none; }
   .workspace {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .rail { display: none; }
   .compact-filters { display: flex; }
 
   .workspace.reading .list-pane { display: none; }
   .workspace:not(.reading) .reader-pane { display: none; }
-  .back-btn { display: inline-flex; }
+  .back-btn { display: inline-flex; padding: 5px 8px; font-size: 12px; }
+  .reader-head { padding: 8px 10px; gap: 6px; flex-wrap: wrap; }
+  .reader-who { gap: 7px; flex: 1 1 130px; }
+  .reader-flag { font-size: 20px; }
+  .reader-country { font-size: 14px; }
+  .reader-sub { font-size: 11px; }
+  .reader-actions { gap: 1px; }
+  .reader-actions .icon-btn { width: 28px; min-width: 28px; height: 28px; padding: 0; }
+  .chat-journal { padding: 7px 10px; }
+  .chat-journal-body textarea { min-height: 46px; }
+  .transcript { padding: 12px 10px 22px; }
+  .msg-row { max-width: 88%; }
+  .bubble { padding: 8px 11px; font-size: 13.5px; }
   .list-pane { border-right: 0; }
   .modal-grid { grid-template-columns: 1fr; }
 }
