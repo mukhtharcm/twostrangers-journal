@@ -25,6 +25,7 @@
 
       <div class="view-tabs" role="tablist" aria-label="View">
         <button class="vtab active" id="tab-chats" type="button" role="tab" aria-selected="true">Chats</button>
+        <button class="vtab" id="tab-map" type="button" role="tab" aria-selected="false">Map</button>
         <button class="vtab" id="tab-patterns" type="button" role="tab" aria-selected="false">Patterns</button>
       </div>
 
@@ -65,6 +66,10 @@
             <span>📝 With Notes</span>
             <span class="count" id="count-noted">0</span>
           </button>
+          <button class="nav-item" data-filter="highlights" type="button">
+            <span>✨ Highlights</span>
+            <span class="count" id="count-highlights">0</span>
+          </button>
         </div>
 
         <div class="rail-section rail-grow">
@@ -99,6 +104,7 @@
             </select>
             <button class="chip-btn" id="compact-starred" type="button">★</button>
             <button class="chip-btn" id="compact-noted" type="button">📝</button>
+            <button class="chip-btn" id="compact-highlights" type="button" title="Highlights">✨</button>
           </div>
         </div>
 
@@ -177,6 +183,35 @@
         </div>
       </main>
     </div>
+    <!-- Countries Met — Interactive Offline World Map -->
+    <section class="map-pane" id="map-pane" hidden>
+      <div class="map-inner">
+        <div class="map-head">
+          <div class="map-title">
+            <h2>Countries Met</h2>
+            <p id="map-sub">Every country you have paired with, drawn offline.</p>
+          </div>
+          <div class="map-controls">
+            <div class="metric-tabs" id="map-metrics" role="group" aria-label="Colour the map by">
+              <button class="metric-btn active" type="button" data-metric="chats" aria-pressed="true">Chats</button>
+              <button class="metric-btn" type="button" data-metric="talkRate" aria-pressed="false">Talk %</button>
+              <button class="metric-btn" type="button" data-metric="pairings" aria-pressed="false">Pairings</button>
+            </div>
+            <button class="map-share-btn" id="map-export-png" type="button" title="Download a shareable 1200x675 PNG of this map">
+              Share Map PNG
+            </button>
+          </div>
+        </div>
+
+        <div class="map-card">
+          <div class="world-map-host" id="world-map-host"></div>
+          <p class="map-hint" id="map-hint">Tap a country to open its chats.</p>
+        </div>
+
+        <div class="map-chips" id="map-chips"></div>
+      </div>
+    </section>
+
     <!-- Patterns & Skip Analytics View -->
     <section class="patterns-pane" id="patterns-pane" hidden>
       <div class="patterns-inner">
@@ -225,10 +260,75 @@
 
         <div class="pat-card">
           <div class="pat-card-head">
+            <h3>Opener Win-Rate</h3>
+            <span class="pat-note">Your first message, and what it earned</span>
+          </div>
+          <div class="pat-table-wrap">
+            <table class="pat-table pat-table-openers">
+              <thead>
+                <tr>
+                  <th>Opener</th>
+                  <th class="num">Used</th>
+                  <th class="num">Reply %</th>
+                  <th class="num">Both Spoke %</th>
+                  <th class="num">Avg Msgs</th>
+                </tr>
+              </thead>
+              <tbody id="pat-openers-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="pat-card">
+          <div class="pat-card-head">
+            <h3>By Region</h3>
+            <span class="pat-note">Where the conversations land</span>
+          </div>
+          <div class="pat-table-wrap">
+            <table class="pat-table pat-table-region">
+              <thead>
+                <tr>
+                  <th>Region</th>
+                  <th class="num">Paired</th>
+                  <th class="num">Both Spoke</th>
+                  <th class="num">0-Msg Skips</th>
+                  <th class="num">Avg Msgs</th>
+                </tr>
+              </thead>
+              <tbody id="pat-region-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="pat-split">
+          <div class="pat-card">
+            <div class="pat-card-head">
+              <h3>Near Me vs. Global</h3>
+            </div>
+            <div class="split-body" id="pat-near-global"></div>
+          </div>
+          <div class="pat-card">
+            <div class="pat-card-head">
+              <h3>Who Broke the Ice</h3>
+            </div>
+            <div class="split-body" id="pat-firstmover"></div>
+          </div>
+        </div>
+
+        <div class="pat-card">
+          <div class="pat-card-head">
             <h3>Time of Day (Your Local Hour)</h3>
             <span class="pat-legend"><i class="lg-talk"></i>Both spoke &nbsp;<i class="lg-skip"></i>Skipped / 1-sided</span>
           </div>
           <div class="hour-chart" id="pat-hours"></div>
+        </div>
+
+        <div class="pat-card">
+          <div class="pat-card-head">
+            <h3>Day of Week</h3>
+            <span class="pat-legend"><i class="lg-talk"></i>Both spoke &nbsp;<i class="lg-skip"></i>Skipped / 1-sided</span>
+          </div>
+          <div class="hour-chart dow-chart" id="pat-dow"></div>
         </div>
 
         <div class="pat-card">
@@ -279,6 +379,7 @@
           <input type="file" id="imp-json-file" accept=".json,application/json" hidden />
         </label>
       </div>
+      <div class="backup-line" id="last-backup-line">No JSON backup saved yet</div>
       <div class="modal-msg" id="export-msg"></div>
     </form>
   </dialog>
@@ -327,6 +428,32 @@
         </div>
         <button type="button" class="icon-btn" id="set-prune-empty" style="border:1px solid var(--line);padding:0 12px;">Clean up</button>
       </div>
+
+      <div class="setting-divider"></div>
+
+      <div class="setting-block">
+        <div class="setting-block-head">
+          <b>Quick openers</b>
+          <p>Reusable icebreakers for the in-page HUD. Edit one, or remove it with ×</p>
+        </div>
+        <div class="opener-list" id="openers-list"></div>
+        <textarea id="opener-new" rows="2" maxlength="560" placeholder="Add openers — one per line"></textarea>
+        <div class="opener-add-row">
+          <button type="button" class="chip-btn opener-add" id="opener-add">Add opener</button>
+          <span class="opener-hint" id="opener-hint">Saved automatically</span>
+        </div>
+      </div>
+
+      <div class="setting-divider"></div>
+
+      <div class="setting-row">
+        <div>
+          <b>Check for updates</b>
+          <p>You're on <span id="update-current">v1.0.6</span>. Nothing is sent until you press the button</p>
+        </div>
+        <button type="button" class="chip-btn" id="update-check">Check now</button>
+      </div>
+      <div class="update-result" id="update-result" hidden></div>
 
       <div class="setting-divider"></div>
 

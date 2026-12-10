@@ -17,19 +17,39 @@ import {
   formatIsoDate,
   makeSafeFilename
 } from "../shared/exporter.js";
+import {
+  computeOpenerStats,
+  computeRegionStats,
+  computeNearVsGlobal,
+  computeDayOfWeekStats,
+  computeFirstMoverStats,
+  extractHighlights
+} from "../shared/analytics.js";
+import { renderWorldMap, exportWorldMapPng } from "./world-map.js";
+
+/** Fallback openers when the saved settings have none. */
+const DEFAULT_OPENERS = [
+  "Hey! What's something only locals do where you're from?",
+  "Hi! What should I try eating from your country first?",
+  "Hello from India 👋 what's the weather like where you are?"
+];
+
+const RELEASES_URL =
+  "https://api.github.com/repos/mukhtharcm/twostrangers-journal/releases/latest";
 
 const state = {
-  view: "chats",           // "chats" | "patterns"
+  view: "chats",           // "chats" | "map" | "patterns"
   chats: [],
   countryNotes: {},
   pairings: [],
   settings: { enabled: true, saveMode: "any", showHud: true },
-  filterMode: "all",       // "all" | "starred" | "noted"
+  filterMode: "all",       // "all" | "starred" | "noted" | "highlights"
   selectedCountry: "",     // "" or ISO-2 code
   selectedTag: "",         // "" or tag string
   countrySort: "count",    // "count" | "recent" | "alpha"
   patCountrySort: "paired",
   patFeedFilter: "all",    // "all" | "zero" | "they_skip" | "you_skip" | "talked"
+  mapMetric: "chats",      // "chats" | "talkRate" | "pairings"
   searchQuery: "",
   selectedChatId: null
 };
@@ -38,13 +58,26 @@ const el = (id) => document.getElementById(id);
 
 const workspace = el("workspace");
 const patternsPane = el("patterns-pane");
+const mapPane = el("map-pane");
 const tabChats = el("tab-chats");
+const tabMap = el("tab-map");
 const tabPatterns = el("tab-patterns");
 const patKpis = el("pat-kpis");
 const patCountrySort = el("pat-country-sort");
 const patCountryBody = el("pat-country-body");
+const patOpenersBody = el("pat-openers-body");
+const patRegionBody = el("pat-region-body");
+const patNearGlobal = el("pat-near-global");
+const patFirstMover = el("pat-firstmover");
 const patHours = el("pat-hours");
+const patDow = el("pat-dow");
 const patFeed = el("pat-feed");
+const worldMapHost = el("world-map-host");
+const mapSub = el("map-sub");
+const mapHint = el("map-hint");
+const mapChips = el("map-chips");
+const mapExportPng = el("map-export-png");
+const mapMetrics = el("map-metrics");
 const loggingPill = el("logging-pill");
 const loggingLabel = el("logging-label");
 const statCountries = el("stat-countries");
@@ -53,6 +86,7 @@ const statMsgs = el("stat-msgs");
 const countAll = el("count-all");
 const countStarred = el("count-starred");
 const countNoted = el("count-noted");
+const countHighlights = el("count-highlights");
 const countrySort = el("country-sort");
 const countryList = el("country-list");
 const tagsSection = el("tags-section");
@@ -61,6 +95,7 @@ const searchInput = el("search-input");
 const compactCountry = el("compact-country");
 const compactStarred = el("compact-starred");
 const compactNoted = el("compact-noted");
+const compactHighlights = el("compact-highlights");
 const countryDossier = el("country-dossier");
 const dossierTitle = el("dossier-title");
 const dossierStatus = el("dossier-status");
@@ -89,6 +124,13 @@ const modalExport = el("modal-export");
 const modalSettings = el("modal-settings");
 const exportScopeText = el("export-scope-text");
 const exportMsg = el("export-msg");
+const lastBackupLine = el("last-backup-line");
+const openersList = el("openers-list");
+const openerNew = el("opener-new");
+const openerAdd = el("opener-add");
+const updateCurrent = el("update-current");
+const updateCheck = el("update-check");
+const updateResult = el("update-result");
 const toastEl = el("toast");
 
 let toastTimer = null;
@@ -96,6 +138,8 @@ let noteDebounce = null;
 let pendingReaderFlush = null;
 let dossierDebounce = null;
 let pendingDossierFlush = null;
+let pendingFocusMsgId = null;
+let flashTimer = null;
 
 function flushReaderSave() {
   if (pendingReaderFlush) {
@@ -148,6 +192,83 @@ function downloadFile(content, filename, mime) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Turn a canvas data URL into a Blob without another network/DOM round trip. */
+function dataUrlToBlob(dataUrl) {
+  const comma = dataUrl.indexOf(",");
+  const head = dataUrl.slice(0, comma);
+  const body = dataUrl.slice(comma + 1);
+  const mime = /:(.*?);/.exec(head)?.[1] || "image/png";
+  const binary = atob(body);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+/** 0.5834 -> "58%" (keeps "—" for a missing denominator). */
+function formatPct(rate) {
+  if (typeof rate !== "number" || Number.isNaN(rate)) return "—";
+  return `${Math.round(rate * 100)}%`;
+}
+
+function relativeAgo(ts) {
+  const diff = Date.now() - ts;
+  if (!Number.isFinite(diff) || diff < 0) return "just now";
+  const mins = Math.floor(diff / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"} ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days} day${days === 1 ? "" : "s"} ago`;
+  const months = Math.floor(days / 30);
+  if (months < 12) return `${months} month${months === 1 ? "" : "s"} ago`;
+  return `${Math.floor(months / 12)}y ago`;
+}
+
+/** Numeric semver-ish compare; returns >0 when a is newer than b. */
+function compareVersions(a, b) {
+  const parse = (v) =>
+    String(v || "")
+      .replace(/^v/i, "")
+      .split(/[.+-]/)
+      .map((part) => Number.parseInt(part, 10))
+      .map((n) => (Number.isFinite(n) ? n : 0));
+  const left = parse(a);
+  const right = parse(b);
+  const len = Math.max(left.length, right.length);
+  for (let i = 0; i < len; i++) {
+    const l = left[i] || 0;
+    const r = right[i] || 0;
+    if (l !== r) return l - r;
+  }
+  return 0;
+}
+
+function currentVersion() {
+  return chrome.runtime.getManifest?.().version || "1.1.0";
+}
+
+/** Saved openers, falling back to the defaults when none are stored yet. */
+function getOpeners() {
+  const saved = state.settings?.openers;
+  if (Array.isArray(saved) && saved.length) {
+    const clean = saved.map((o) => String(o ?? "").trim()).filter(Boolean);
+    if (clean.length) return clean;
+  }
+  return [...DEFAULT_OPENERS];
 }
 
 function formatRelativeDate(ts) {
@@ -234,6 +355,27 @@ function getSelectedChat() {
   return state.chats.find((c) => c.id === state.selectedChatId) || null;
 }
 
+function countHighlightedMessages() {
+  let total = 0;
+  for (const chat of state.chats) {
+    for (const ev of chat.events || []) {
+      if (ev && ev.kind === "msg" && ev.highlighted === true) total += 1;
+    }
+  }
+  return total;
+}
+
+/** Jump from a highlight card straight to the exact bubble in its transcript. */
+function openChatAtMessage(chatId, msgId) {
+  if (chatId === null || chatId === undefined) return;
+  flushReaderSave();
+  state.selectedChatId = chatId;
+  pendingFocusMsgId = msgId;
+  workspace.classList.add("reading");
+  renderChatList();
+  renderReader(true);
+}
+
 function renderTopStats() {
   const countries = new Set(state.chats.map((c) => c.country));
   const totalMsgs = state.chats.reduce((sum, c) => sum + (c.totalMsgCount || 0), 0);
@@ -244,6 +386,7 @@ function renderTopStats() {
   countAll.textContent = String(state.chats.length);
   countStarred.textContent = String(state.chats.filter((c) => c.starred).length);
   countNoted.textContent = String(state.chats.filter((c) => c.notes && c.notes.trim()).length);
+  countHighlights.textContent = String(countHighlightedMessages());
 
   const enabled = state.settings.enabled !== false;
   loggingPill.classList.toggle("paused", !enabled);
@@ -258,6 +401,7 @@ function renderRail() {
   });
   compactStarred.classList.toggle("active", state.filterMode === "starred");
   compactNoted.classList.toggle("active", state.filterMode === "noted");
+  compactHighlights.classList.toggle("active", state.filterMode === "highlights");
 
   // Aggregate countries
   const byCountry = new Map();
@@ -355,7 +499,68 @@ function renderCountryDossier() {
   dossierStatus.textContent = "";
 }
 
+function renderHighlights() {
+  const q = state.searchQuery.trim();
+  const items = extractHighlights(state.chats, {
+    country: state.selectedCountry,
+    query: q
+  });
+
+  listMeta.textContent = `✨ Highlights · ${items.length} message${items.length === 1 ? "" : "s"}`;
+  chatList.innerHTML = "";
+
+  if (items.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "list-empty";
+    empty.textContent = countHighlightedMessages()
+      ? "No highlighted messages match this filter."
+      : "No highlights yet. Tap ☆ beside any message in a transcript to keep the lines worth remembering here.";
+    chatList.appendChild(empty);
+    return;
+  }
+
+  for (const item of items.slice(0, 400)) {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "hl-card";
+
+    const top = document.createElement("div");
+    top.className = "hl-top";
+
+    const flag = document.createElement("span");
+    flag.className = "hl-flag";
+    flag.textContent = item.flag || "🌐";
+
+    const country = document.createElement("span");
+    country.className = "hl-country";
+    const title = item.chatTitle?.trim();
+    country.textContent = title ? `${item.countryName} · ${title}` : item.countryName;
+
+    const who = document.createElement("span");
+    who.className = `hl-who${item.sender === "me" ? "" : " them"}`;
+    who.textContent = item.sender === "me" ? "You" : "Stranger";
+
+    const date = document.createElement("span");
+    date.className = "hl-date";
+    date.textContent = formatRelativeDate(item.ts);
+
+    top.append(flag, country, who, date);
+
+    const quote = document.createElement("div");
+    quote.className = "hl-quote";
+    quote.append(highlightNode(item.text || "(empty message)", q));
+
+    card.append(top, quote);
+    card.addEventListener("click", () => openChatAtMessage(item.chatId, item.msgId));
+    chatList.appendChild(card);
+  }
+}
+
 function renderChatList() {
+  if (state.filterMode === "highlights") {
+    renderHighlights();
+    return;
+  }
   const filtered = getFilteredChats();
   const q = state.searchQuery.trim();
 
@@ -455,6 +660,58 @@ function renderChatList() {
     });
     chatList.appendChild(card);
   }
+}
+
+function applyHighlight(ev, btn, bubble, on) {
+  ev.highlighted = on;
+  btn.classList.toggle("on", on);
+  btn.textContent = on ? "★" : "☆";
+  btn.title = on ? "Remove highlight" : "Highlight this message";
+  btn.setAttribute("aria-pressed", String(on));
+  if (bubble) bubble.classList.toggle("highlighted", on);
+}
+
+function makeStarButton(ev, bubble) {
+  const on = ev.highlighted === true;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = `msg-star${on ? " on" : ""}`;
+  btn.textContent = on ? "★" : "☆";
+  btn.title = on ? "Remove highlight" : "Highlight this message";
+  btn.setAttribute("aria-pressed", String(on));
+  btn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    toggleMessageHighlight(ev, btn, bubble);
+  });
+  return btn;
+}
+
+async function toggleMessageHighlight(ev, btn, bubble) {
+  const chat = getSelectedChat();
+  if (!chat || ev.msgId === undefined || ev.msgId === null) return;
+
+  const next = ev.highlighted !== true;
+  applyHighlight(ev, btn, bubble, next);
+  countHighlights.textContent = String(countHighlightedMessages());
+
+  const res = await sendBg({ type: "TOGGLE_HIGHLIGHT", chatId: chat.id, msgId: ev.msgId });
+  if (res?.ok) {
+    if (res.chat) upsertChatLocal(res.chat);
+    countHighlights.textContent = String(countHighlightedMessages());
+    if (state.filterMode === "highlights") renderChatList();
+    showToast(next ? "Highlighted ✨" : "Highlight removed");
+    return;
+  }
+
+  if (/unknown message type/i.test(res?.error || "")) {
+    // Older service worker without the handler: keep the flip for this session.
+    showToast(next ? "Highlighted for this session" : "Highlight removed");
+    return;
+  }
+
+  applyHighlight(ev, btn, bubble, !next);
+  countHighlights.textContent = String(countHighlightedMessages());
+  showToast("Couldn't save that highlight");
 }
 
 function renderReader(syncInputs = false) {
@@ -571,7 +828,7 @@ function renderReader(syncInputs = false) {
       row.className = `msg-row${ev.sender === "me" ? " me" : ""}${burstCls}`;
 
       const bubble = document.createElement("div");
-      bubble.className = "bubble";
+      bubble.className = `bubble${ev.highlighted === true ? " highlighted" : ""}`;
       bubbleById.set(ev.msgId, bubble);
 
       if (ev.replyTo !== undefined && ev.replyTo !== null) {
@@ -594,7 +851,13 @@ function renderReader(syncInputs = false) {
       body.dir = "auto";
       body.append(highlightNode(ev.text, q));
       bubble.appendChild(body);
-      row.appendChild(bubble);
+
+      // The star sits in a small gutter beside the bubble, so grouped bursts
+      // keep their tight spacing (no extra line per message).
+      const line = document.createElement("div");
+      line.className = "msg-line";
+      line.append(makeStarButton(ev, bubble), bubble);
+      row.appendChild(line);
 
       const reactList = [];
       if (ev.reactions?.me) reactList.push(ev.reactions.me);
@@ -649,7 +912,15 @@ function renderReader(syncInputs = false) {
     rTranscript.appendChild(endCard);
   }
 
-  if (syncInputs || prevScrollBottom) {
+  const focusId = pendingFocusMsgId;
+  pendingFocusMsgId = null;
+  const focusBubble = focusId === null || focusId === undefined ? null : bubbleById.get(focusId);
+  if (focusBubble) {
+    focusBubble.scrollIntoView({ block: "center" });
+    focusBubble.classList.add("flash");
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => focusBubble.classList.remove("flash"), 1500);
+  } else if (syncInputs || prevScrollBottom) {
     rTranscript.scrollTop = rTranscript.scrollHeight;
   }
 }
@@ -662,6 +933,17 @@ function formatSec(sec) {
   const rem = s % 60;
   if (m < 60) return rem ? `${m}m ${rem}s` : `${m}m`;
   return `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+function emptyTableRow(cols, text) {
+  const tr = document.createElement("tr");
+  tr.className = "row-empty";
+  const td = document.createElement("td");
+  td.colSpan = cols;
+  td.className = "list-empty";
+  td.textContent = text;
+  tr.appendChild(td);
+  return tr;
 }
 
 function renderPatterns() {
@@ -792,6 +1074,116 @@ function renderPatterns() {
     }
   }
 
+  // Opener win-rate — your first message, and what came back
+  const openerRows = computeOpenerStats(state.chats, list).slice(0, 15);
+  patOpenersBody.innerHTML = "";
+  if (openerRows.length === 0) {
+    patOpenersBody.appendChild(
+      emptyTableRow(5, "No openers recorded yet — the first message of each chat appears here.")
+    );
+  } else {
+    for (const o of openerRows) {
+      const tr = document.createElement("tr");
+      tr.className = "row-static";
+      tr.innerHTML = `
+        <td class="pt-opener"></td>
+        <td class="num" data-label="Used">${o.count}</td>
+        <td class="num" data-label="Reply">${formatPct(o.replyRate)}</td>
+        <td class="num" data-label="Both spoke">${formatPct(o.talkRate)}</td>
+        <td class="num" data-label="Avg msgs">${Number(o.avgMsgs || 0).toFixed(1)}</td>
+      `;
+      tr.querySelector(".pt-opener").textContent = o.label;
+      tr.title = `${o.count} used · ${o.replied} replied · ${o.bothSpoke} both spoke`;
+      patOpenersBody.appendChild(tr);
+    }
+  }
+
+  // Region rollup
+  const regionRows = computeRegionStats(list);
+  patRegionBody.innerHTML = "";
+  if (regionRows.length === 0) {
+    patRegionBody.appendChild(emptyTableRow(5, "No pairings recorded yet."));
+  } else {
+    for (const r of regionRows) {
+      const tr = document.createElement("tr");
+      tr.className = "row-static";
+      tr.innerHTML = `
+        <td class="pt-region"></td>
+        <td class="num" data-label="Paired">${r.paired}</td>
+        <td class="num" data-label="Both spoke">${formatPct(r.talkRate)}</td>
+        <td class="num" data-label="0-msg skips">${r.zeroSkips} (${formatPct(r.skipRate)})</td>
+        <td class="num" data-label="Avg msgs">${Number(r.avgMsgs || 0).toFixed(1)}</td>
+      `;
+      tr.querySelector(".pt-region").textContent = r.region;
+      tr.title = `${r.talked} of ${r.paired} pairings got a reply from both sides`;
+      patRegionBody.appendChild(tr);
+    }
+  }
+
+  // Near Me vs. Global
+  const ng = computeNearVsGlobal(list);
+  patNearGlobal.innerHTML = "";
+  const ngGrid = document.createElement("div");
+  ngGrid.className = "ng-grid";
+  for (const [label, data] of [
+    ["Near you", ng.near],
+    ["Global", ng.global]
+  ]) {
+    const block = document.createElement("div");
+    block.className = "ng-block";
+    block.innerHTML = `
+      <span class="ng-title"></span>
+      <div class="ng-row"><span>Paired</span><b>${data.paired}</b></div>
+      <div class="ng-row"><span>Both spoke</span><b>${formatPct(data.talkRate)}</b></div>
+      <div class="ng-row"><span>0-msg skips</span><b>${formatPct(data.skipRate)}</b></div>
+      <div class="ng-row"><span>Avg msgs</span><b>${Number(data.avgMsgs || 0).toFixed(1)}</b></div>
+    `;
+    block.querySelector(".ng-title").textContent = label;
+    ngGrid.appendChild(block);
+  }
+  patNearGlobal.appendChild(ngGrid);
+  if (ng.quickQueueCount > 0) {
+    const note = document.createElement("p");
+    note.className = "ng-note";
+    const b = document.createElement("b");
+    b.textContent = String(ng.quickQueueCount);
+    note.append(b, ` quick-skipper${ng.quickQueueCount === 1 ? "" : "s"} in the queue`);
+    patNearGlobal.appendChild(note);
+  }
+
+  // Who broke the ice
+  const fm = computeFirstMoverStats(list);
+  patFirstMover.innerHTML = "";
+  const fmList = document.createElement("div");
+  fmList.className = "fm-list";
+  for (const [label, data] of [
+    ["You opened", fm.youOpened],
+    ["They opened", fm.themOpened]
+  ]) {
+    const row = document.createElement("div");
+    row.className = "fm-row";
+    const who = document.createElement("span");
+    who.className = "fm-who";
+    who.textContent = label;
+    const count = document.createElement("b");
+    count.textContent = String(data.count);
+    const sub = document.createElement("span");
+    sub.className = "fm-sub";
+    sub.textContent =
+      data.avgDelaySec === null
+        ? `${formatPct(data.talkRate)} talked`
+        : `${formatPct(data.talkRate)} talked · ${formatSec(data.avgDelaySec)} to start`;
+    row.append(who, count, sub);
+    fmList.appendChild(row);
+  }
+  patFirstMover.appendChild(fmList);
+  if (fm.nobodyOpened.count > 0) {
+    const note = document.createElement("p");
+    note.className = "ng-note";
+    note.textContent = `${fm.nobodyOpened.count} pairing${fm.nobodyOpened.count === 1 ? "" : "s"} never got a first message`;
+    patFirstMover.appendChild(note);
+  }
+
   // Time-of-day 24-hour chart
   const hours = Array.from({ length: 24 }, () => ({ talk: 0, skip: 0 }));
   for (const p of list) {
@@ -827,6 +1219,35 @@ function renderPatterns() {
     col.append(stack, lbl);
     patHours.appendChild(col);
   });
+
+  // Day-of-week chart, same stacked style as the hour chart
+  const dow = computeDayOfWeekStats(list);
+  const maxDow = Math.max(1, ...dow.map((d) => d.paired));
+  patDow.innerHTML = "";
+  for (const d of dow) {
+    const col = document.createElement("div");
+    col.className = "hour-col";
+    const other = Math.max(0, d.paired - d.talked);
+    col.title = `${d.label}: ${d.paired} paired (${d.talked} talked, ${other} skipped / 1-sided) · ${formatPct(d.talkRate)} talked`;
+    const stack = document.createElement("div");
+    stack.className = "hour-stack";
+    const hPx = d.paired ? Math.max(8, Math.round((d.paired / maxDow) * 82)) : 3;
+    stack.style.height = `${hPx}px`;
+    if (d.paired) {
+      const tDiv = document.createElement("div");
+      tDiv.className = "hour-talk";
+      tDiv.style.height = `${Math.round((d.talked / d.paired) * 100)}%`;
+      const sDiv = document.createElement("div");
+      sDiv.className = "hour-skip";
+      sDiv.style.height = `${Math.round((other / d.paired) * 100)}%`;
+      stack.append(tDiv, sDiv);
+    }
+    const lbl = document.createElement("span");
+    lbl.className = "hour-lbl";
+    lbl.textContent = d.label;
+    col.append(stack, lbl);
+    patDow.appendChild(col);
+  }
 
   // Recent Pairings & Skips Feed
   const filteredFeed = list.filter((p) => {
@@ -887,18 +1308,139 @@ function renderPatterns() {
 function setView(view) {
   state.view = view;
   const isPatterns = view === "patterns";
-  workspace.hidden = isPatterns;
+  const isMap = view === "map";
+  workspace.hidden = isPatterns || isMap;
+  mapPane.hidden = !isMap;
   patternsPane.hidden = !isPatterns;
-  tabChats.classList.toggle("active", !isPatterns);
-  tabChats.setAttribute("aria-selected", String(!isPatterns));
-  tabPatterns.classList.toggle("active", isPatterns);
-  tabPatterns.setAttribute("aria-selected", String(isPatterns));
+  for (const [tab, on] of [
+    [tabChats, view === "chats"],
+    [tabMap, isMap],
+    [tabPatterns, isPatterns]
+  ]) {
+    tab.classList.toggle("active", on);
+    tab.setAttribute("aria-selected", String(on));
+  }
   if (isPatterns) renderPatterns();
+  else if (isMap) renderMap();
   else renderAll(false);
+}
+
+function renderMap() {
+  const countries = new Set();
+  for (const chat of state.chats) if (chat.country) countries.add(chat.country);
+  for (const pairing of state.pairings) if (pairing?.country) countries.add(pairing.country);
+
+  mapSub.textContent = countries.size
+    ? `${countries.size} countr${countries.size === 1 ? "y" : "ies"} · ${state.chats.length} chat${state.chats.length === 1 ? "" : "s"} · ${state.pairings.length} pairing${state.pairings.length === 1 ? "" : "s"}`
+    : "No pairings yet — the map fills in as you chat on twostrangers.xyz.";
+
+  mapHint.textContent = countries.size
+    ? "Tap a country or a chip to open its chats."
+    : "Nothing to map yet — pair with someone on twostrangers.xyz and countries light up here.";
+
+  for (const btn of mapMetrics.querySelectorAll("[data-metric]")) {
+    const on = btn.dataset.metric === state.mapMetric;
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-pressed", String(on));
+  }
+
+  let stats = null;
+  try {
+    const result = renderWorldMap(worldMapHost, {
+      chats: state.chats,
+      pairings: state.pairings,
+      metric: state.mapMetric,
+      selectedCountry: state.selectedCountry,
+      onSelectCountry: (code) => {
+        if (!code) return;
+        flushDossierSave();
+        state.selectedCountry = code;
+        state.filterMode = "all";
+        state.selectedTag = "";
+        setView("chats");
+      }
+    });
+    stats = result?.stats || null;
+  } catch (err) {
+    worldMapHost.innerHTML = "";
+    const fail = document.createElement("div");
+    fail.className = "map-empty";
+    fail.textContent = `Could not draw the map: ${err?.message || err}`;
+    worldMapHost.appendChild(fail);
+  }
+
+  mapChips.innerHTML = "";
+  const rows = stats ? [...stats.values()] : [];
+  if (rows.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "map-chips-empty";
+    empty.textContent = "Countries you meet will appear here as chips you can tap.";
+    mapChips.appendChild(empty);
+    return;
+  }
+
+  rows.sort(
+    (a, b) =>
+      b.chats + b.pairings - (a.chats + a.pairings) ||
+      b.talkRate - a.talkRate ||
+      a.code.localeCompare(b.code)
+  );
+
+  for (const row of rows) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = `map-chip${row.code === state.selectedCountry ? " active" : ""}`;
+    chip.title = `${getCountryName(row.code)} · ${formatPct(row.talkRate)} talked`;
+
+    const flag = document.createElement("span");
+    flag.className = "mc-flag";
+    flag.textContent = getFlagEmoji(row.code);
+    const name = document.createElement("span");
+    name.className = "mc-name";
+    name.textContent = getCountryName(row.code);
+    const count = document.createElement("b");
+    count.textContent = String(row.chats + row.pairings);
+
+    chip.append(flag, name, count);
+    chip.addEventListener("click", () => {
+      flushDossierSave();
+      state.selectedCountry = row.code;
+      state.filterMode = "all";
+      state.selectedTag = "";
+      setView("chats");
+    });
+    mapChips.appendChild(chip);
+  }
+}
+
+async function shareMapPng() {
+  if (mapExportPng.disabled) return;
+  const label = mapExportPng.textContent;
+  mapExportPng.disabled = true;
+  mapExportPng.textContent = "Preparing…";
+  try {
+    const dataUrl = await exportWorldMapPng({
+      chats: state.chats,
+      pairings: state.pairings,
+      metric: state.mapMetric
+    });
+    const name = `twostrangers-map-${formatIsoDate(Date.now())}.png`;
+    downloadBlob(dataUrlToBlob(dataUrl), name);
+    showToast(`Saved ${name}`);
+  } catch (err) {
+    showToast(`Could not build the PNG: ${err?.message || err}`);
+  } finally {
+    mapExportPng.disabled = false;
+    mapExportPng.textContent = label;
+  }
 }
 
 function renderAll(syncReaderInputs = false) {
   renderTopStats();
+  if (state.view === "map") {
+    renderMap();
+    return;
+  }
   if (state.view === "patterns") {
     renderPatterns();
     return;
@@ -939,7 +1481,17 @@ function upsertChatLocal(chat) {
 }
 
 tabChats.addEventListener("click", () => setView("chats"));
+tabMap.addEventListener("click", () => setView("map"));
 tabPatterns.addEventListener("click", () => setView("patterns"));
+
+mapMetrics.addEventListener("click", (event) => {
+  const btn = event.target.closest("[data-metric]");
+  if (!btn) return;
+  state.mapMetric = btn.dataset.metric;
+  renderMap();
+});
+
+mapExportPng.addEventListener("click", shareMapPng);
 
 patCountrySort.addEventListener("change", () => {
   state.patCountrySort = patCountrySort.value;
@@ -998,6 +1550,11 @@ compactStarred.addEventListener("click", () => {
 
 compactNoted.addEventListener("click", () => {
   state.filterMode = state.filterMode === "noted" ? "all" : "noted";
+  renderAll();
+});
+
+compactHighlights.addEventListener("click", () => {
+  state.filterMode = state.filterMode === "highlights" ? "all" : "highlights";
   renderAll();
 });
 
@@ -1123,6 +1680,7 @@ el("btn-export").addEventListener("click", () => {
   const filtered = getFilteredChats();
   exportScopeText.textContent = `Currently showing ${filtered.length} of ${state.chats.length} saved chat(s).`;
   exportMsg.textContent = "";
+  renderBackupLine();
   modalExport.showModal();
 });
 
@@ -1140,6 +1698,7 @@ el("exp-json-all").addEventListener("click", () => {
   const name = makeSafeFilename(`twostrangers-backup-${formatIsoDate(Date.now())}`, "json");
   downloadFile(json, name, "application/json;charset=utf-8");
   exportMsg.textContent = `Downloaded ${name} (${state.chats.length} chats, ${state.pairings.length} pairings).`;
+  markBackupDone();
 });
 
 el("exp-csv-filtered").addEventListener("click", () => {
@@ -1180,6 +1739,11 @@ el("btn-settings").addEventListener("click", () => {
   el("set-enabled").checked = state.settings.enabled !== false;
   el("set-hud").checked = state.settings.showHud !== false;
   el("set-savemode").value = state.settings.saveMode || "any";
+  renderOpeners();
+  updateCurrent.textContent = `v${currentVersion()}`;
+  updateResult.hidden = true;
+  updateResult.textContent = "";
+  updateResult.className = "update-result";
   modalSettings.showModal();
 });
 
@@ -1195,6 +1759,172 @@ async function persistSettingsFromModal() {
   if (res?.ok) {
     state.settings = res.settings;
     renderTopStats();
+  }
+}
+
+/* ---- Quick openers editor ---- */
+
+async function persistOpeners(next) {
+  const hint = el("opener-hint");
+  const previous = getOpeners();
+  // Show the change at once; the background call below makes it durable.
+  state.settings = { ...state.settings, openers: next };
+  renderOpeners();
+  hint.textContent = "Saving…";
+  try {
+    const res = await sendBg({ type: "SAVE_SETTINGS", settings: { openers: next } });
+    if (res?.ok) {
+      state.settings = { ...state.settings, ...(res.settings || {}), openers: next };
+      hint.textContent = "Saved ✓";
+      setTimeout(() => {
+        if (hint.textContent === "Saved ✓") hint.textContent = "Saved automatically";
+      }, 1600);
+      return true;
+    }
+  } catch {
+    /* fall through to the revert below */
+  }
+  state.settings = { ...state.settings, openers: previous };
+  renderOpeners();
+  hint.textContent = "Could not save — try again";
+  showToast("Could not save openers");
+  return false;
+}
+
+function renderOpeners() {
+  const openers = getOpeners();
+  openersList.innerHTML = "";
+  if (openers.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "opener-empty";
+    empty.textContent = "No openers saved yet.";
+    openersList.appendChild(empty);
+    return;
+  }
+  openers.forEach((text, index) => {
+    const row = document.createElement("div");
+    row.className = "opener-row";
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = text;
+    input.maxLength = 140;
+    input.title = text;
+    input.setAttribute("aria-label", `Opener ${index + 1}`);
+    input.addEventListener("change", () => {
+      const value = input.value.trim();
+      if (!value) {
+        input.value = text;
+        return;
+      }
+      if (value === text) return;
+      const next = getOpeners().slice();
+      next[index] = value;
+      persistOpeners(next);
+    });
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "opener-rm";
+    remove.title = "Remove this opener";
+    remove.textContent = "×";
+    remove.addEventListener("click", () => {
+      const next = getOpeners().slice();
+      next.splice(index, 1);
+      persistOpeners(next);
+    });
+
+    row.append(input, remove);
+    openersList.appendChild(row);
+  });
+}
+
+openerAdd.addEventListener("click", () => {
+  const lines = openerNew.value
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) {
+    openerNew.focus();
+    return;
+  }
+  const existing = getOpeners();
+  const next = [...existing];
+  for (const line of lines) {
+    const capped = line.slice(0, 140);
+    if (!next.includes(capped)) next.push(capped);
+  }
+  if (next.length > 20) next.length = 20;
+  openerNew.value = "";
+  persistOpeners(next);
+});
+
+/* ---- Opt-in update check ---- */
+
+async function checkForUpdates() {
+  if (updateCheck.disabled) return;
+  updateCheck.disabled = true;
+  updateCheck.textContent = "Checking…";
+  updateResult.hidden = false;
+  updateResult.className = "update-result";
+  updateResult.textContent = "Checking GitHub releases…";
+
+  try {
+    const response = await fetch(RELEASES_URL, {
+      headers: { Accept: "application/vnd.github+json" }
+    });
+    if (!response.ok) throw new Error(`GitHub returned ${response.status}`);
+    const data = await response.json();
+    const tag = String(data?.tag_name || data?.name || "").trim();
+    const latest = tag.replace(/^v/i, "");
+    if (!latest) throw new Error("No release found");
+
+    const current = currentVersion();
+    if (compareVersions(latest, current) > 0) {
+      updateResult.className = "update-result has-update";
+      updateResult.textContent = "";
+      const link = document.createElement("a");
+      link.href = data.html_url || "https://github.com/mukhtharcm/twostrangers-journal/releases/latest";
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = `Update available: v${latest} ↗`;
+      updateResult.appendChild(link);
+    } else {
+      updateResult.className = "update-result";
+      updateResult.textContent = `Up to date — v${current} is the latest`;
+    }
+  } catch (err) {
+    updateResult.className = "update-result error";
+    updateResult.textContent = `Could not check: ${err?.message || err}`;
+  } finally {
+    updateCheck.disabled = false;
+    updateCheck.textContent = "Check now";
+  }
+}
+
+updateCheck.addEventListener("click", checkForUpdates);
+
+/* ---- Last JSON backup indicator ---- */
+
+function renderBackupLine() {
+  const ts = state.settings?.lastBackupAt;
+  lastBackupLine.innerHTML = "";
+  if (!ts) {
+    lastBackupLine.textContent = "No JSON backup saved yet";
+    return;
+  }
+  const b = document.createElement("b");
+  b.textContent = formatDateTime(ts);
+  lastBackupLine.append("Last JSON backup: ", b, ` · ${relativeAgo(ts)}`);
+}
+
+async function markBackupDone() {
+  state.settings = { ...state.settings, lastBackupAt: Date.now() };
+  renderBackupLine();
+  const res = await sendBg({ type: "MARK_BACKUP_DONE" });
+  if (res?.ok && res.settings?.lastBackupAt) {
+    state.settings = { ...state.settings, ...res.settings };
+    renderBackupLine();
   }
 }
 
@@ -1236,6 +1966,14 @@ for (const dlg of [modalExport, modalSettings]) {
 }
 
 // Live sync from background service worker
+let mapRenderTimer = null;
+function scheduleMapRender() {
+  clearTimeout(mapRenderTimer);
+  mapRenderTimer = setTimeout(() => {
+    if (state.view === "map") renderMap();
+  }, 150);
+}
+
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.type === "PAIRING_UPDATED" && msg.pairing) {
     const idx = state.pairings.findIndex((p) => p.id === msg.pairing.id);
@@ -1243,11 +1981,16 @@ chrome.runtime.onMessage.addListener((msg) => {
     else state.pairings.unshift(msg.pairing);
     state.pairings.sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
     if (state.view === "patterns") renderPatterns();
+    else if (state.view === "map") scheduleMapRender();
   } else if (msg?.type === "CHAT_UPDATED" && msg.chat) {
     upsertChatLocal(msg.chat);
     const editingThis = msg.chat.id === state.selectedChatId &&
       (document.activeElement === rTitle || document.activeElement === rNotes);
     renderTopStats();
+    if (state.view === "map") {
+      scheduleMapRender();
+      return;
+    }
     renderRail();
     renderChatList();
     if (msg.chat.id === state.selectedChatId) {
