@@ -42,7 +42,7 @@ Empty 0-message skips stay out of your readable Chat Journal, while every pairin
 - **Deeper Patterns & Skip Analytics:** Compare **Opener Win-Rate**, **By Region**, **Near You vs. Global**, **Who Broke the Ice**, **24-Hour** and **Day-of-Week** charts, plus country talk/skip ratios and a live pairings feed.
 - **Side Panel + Full-Page Tab:** Click the extension icon to open Chrome's native Side Panel right beside `twostrangers.xyz`, or click the expand button (`↗`) for the full 3-pane desktop view.
 - **Export, Backup, AI Summary & Opt-In Update Check:**
-  - Export any single chat or filtered archive as Obsidian/Notion-ready **Markdown (`.md`)** with YAML frontmatter and a dedicated `## ✨ Highlighted Quotes` section.
+  - Export any single chat via the reader's **Export** modal as a **Shareable HTML Keepsake (`.html`)** (self-contained offline chat replay with custom names & private notes stripped by default), **Copy Clean Text**, **Plain Text (`.txt`)**, **Markdown (`.md`)** with YAML frontmatter & `## ✨ Highlighted Quotes`, or a re-importable **Single-Chat JSON (`.json`)**.
   - Export/import lossless **JSON backups** (merges cleanly without duplicates, with last-backup tracking) or **CSV** (separate exports for chats and pairings/skip telemetry).
   - 1-click **Copy AI** copies a clean prompt + transcript ready to paste into any AI to summarize cultural takeaways.
   - Explicit-only **Check for updates** button in Settings to see if a newer release is available on GitHub.
