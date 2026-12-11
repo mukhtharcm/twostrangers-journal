@@ -70,6 +70,7 @@ Because this is an unpacked extension, Chrome won’t auto-update it. To update 
 - `storage` — Persist local extension settings.
 - `sidePanel` — Show the Country Journal in Chrome's Side Panel.
 - `scripting` — Automatically re-attach the bridge to open `twostrangers.xyz` tabs after extension updates/reloads.
+- `downloads` — Save exported JSON backups, Markdown/HTML/TXT transcripts, CSVs, and World Map PNGs reliably from both the Side Panel and full-page tab.
 - Host access (`https://twostrangers.xyz/*`) — Strictly scoped to `twostrangers.xyz` only; does not run on any other site.
 
 ## Privacy

@@ -185,27 +185,41 @@ function sendBg(msg) {
   });
 }
 
-function downloadFile(content, filename, mime) {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const triggerAnchor = () => {
+    // Append inside an open top-layer <dialog> if present — showModal() marks document.body inert,
+    // which causes Chrome to silently ignore a.click() on nodes appended directly to document.body!
+    const host = document.querySelector("dialog[open]") || document.body;
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.style.display = "none";
+    host.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 15000);
+  };
+
+  if (typeof chrome !== "undefined" && chrome.downloads && typeof chrome.downloads.download === "function") {
+    try {
+      chrome.downloads.download({ url, filename, saveAs: false }, (downloadId) => {
+        if (chrome.runtime.lastError || !downloadId) {
+          triggerAnchor();
+          return;
+        }
+        setTimeout(() => URL.revokeObjectURL(url), 30000);
+      });
+      return;
+    } catch {
+      // Fall through to anchor download
+    }
+  }
+  triggerAnchor();
+}
+
+function downloadFile(content, filename, mime) {
+  downloadBlob(new Blob([content], { type: mime }), filename);
 }
 
 /** Turn a canvas data URL into a Blob without another network/DOM round trip. */
