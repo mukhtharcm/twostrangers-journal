@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Two Strangers — Country Journal",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "description": "Automatically log your twostrangers.xyz chats locally, browse conversations by country, search transcripts, jot down notes & tags, and export to Markdown or JSON.",
   "icons": {
     "16": "icons/icon16.png",

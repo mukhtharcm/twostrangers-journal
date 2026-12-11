@@ -250,3 +250,37 @@ test("protocol records e2e flag and Klipy GIF messages while rejecting untrusted
   assert.equal(normalizeGif({ u: "https://evil.example/x.gif", w: 100, h: 100 }), null);
   assert.equal(normalizeGif({ u: "javascript:alert(1)", w: 100, h: 100 }), null);
 });
+
+test("ws-hook upgrades cleanly when re-injected onto an already-hooked page", async () => {
+  const { win, posted, subtle } = createHookSandbox();
+  const ws = new win.WebSocket("wss://twostrangers.xyz/ws");
+  ws._receive(JSON.stringify({ t: "hi", k: "sess-upgrade", me: "IN" }));
+  ws._receive(JSON.stringify({ t: "pair", i: "pair99", c: "ID" }));
+
+  // Simulate an older v1 hook state on the page, then re-inject v2 ws-hook.js
+  win.__tsJournalHook.version = 1;
+  win.__tsJournalCryptoHookVersion = 0;
+  vm.runInNewContext(HOOK_SRC, win);
+  assert.equal(win.__tsJournalHook.version, 2);
+
+  // Existing WebSocket still delegates to the upgraded emitFrame & SubtleCrypto mirror
+  const me = await makeKeyPair(subtle);
+  const peer = await makeKeyPair(webcrypto.subtle);
+  const myAes = await deriveSharedAes(subtle, me, peer.pub);
+  const iv = webcrypto.getRandomValues(new Uint8Array(12));
+  const ct = await subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: aadFor("pair99", 4, me.pub) },
+    myAes,
+    enc.encode("sorry")
+  );
+  const combined = new Uint8Array(12 + ct.byteLength);
+  combined.set(iv);
+  combined.set(new Uint8Array(ct), 12);
+  ws.send(JSON.stringify({ t: "m", i: "pair99", n: 4, e: toB64(combined), r: 1 }));
+
+  const last = posted.at(-1);
+  assert.equal(last.payload.x, "sorry");
+  assert.equal(last.payload.e2e, true);
+  assert.equal(last.payload.r, 1);
+  assert.equal(last.sessionKey, "sess-upgrade");
+});

@@ -50,6 +50,13 @@ async function reattachOpenTabs() {
       chrome.scripting
         .executeScript({
           target: { tabId: tab.id },
+          world: "MAIN",
+          files: ["src/content/ws-hook.js"]
+        })
+        .catch(() => {});
+      chrome.scripting
+        .executeScript({
+          target: { tabId: tab.id },
           files: ["src/content/bridge.js"]
         })
         .catch(() => {});

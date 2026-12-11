@@ -4,22 +4,25 @@
 // (ECDH P-256 + HKDF-SHA256 + AES-256-GCM) without ever touching or storing keys.
 
 (() => {
-  if (window.__tsJournalHookInstalled) return;
-  window.__tsJournalHookInstalled = true;
-
   const NativeWebSocket = window.WebSocket;
   if (!NativeWebSocket) return;
+
+  const HOOK_VERSION = 2;
+  const existingHook = window.__tsJournalHook;
+  if (existingHook && existingHook.version >= HOOK_VERSION) return;
 
   const IN_TYPES = new Set(["hi", "pair", "m", "r", "q", "g", "left", "away", "wait", "banned", "quick"]);
   const OUT_TYPES = new Set(["m", "r", "next", "stop", "report", "bye", "end", "near"]);
 
-  const PAGE_SESSION = `pg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  const PAGE_SESSION =
+    existingHook?.latestCtx?.pageSession ||
+    `pg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   const MAX_CRYPTO_CACHE = 400;
   const PENDING_TTL_MS = 4000;
   const textDecoder = new TextDecoder();
 
-  let nextWsId = 1;
-  const latestCtx = {
+  let nextWsId = existingHook?.nextWsId || 1;
+  const latestCtx = existingHook?.latestCtx || {
     sessionKey: "",
     pageSession: PAGE_SESSION,
     myCountry: "XX",
@@ -39,7 +42,12 @@
     if (!src) return null;
     if (src instanceof Uint8Array) return new Uint8Array(src.buffer, src.byteOffset, src.byteLength).slice();
     if (ArrayBuffer.isView(src)) return new Uint8Array(src.buffer, src.byteOffset, src.byteLength).slice();
-    if (src instanceof ArrayBuffer) return new Uint8Array(src).slice();
+    if (
+      src instanceof ArrayBuffer ||
+      Object.prototype.toString.call(src) === "[object ArrayBuffer]"
+    ) {
+      return new Uint8Array(src).slice();
+    }
     return null;
   }
 
@@ -63,8 +71,8 @@
     if (!aadBytes || aadBytes.length < 5 || aadBytes.length > 512) return false;
     try {
       const str = textDecoder.decode(aadBytes);
-      // twostrangers.xyz binds AAD as `${pairId} ${msgNum} ${senderPubKeyBase64}`
-      return /^[^\s]+\s+\d+\s+[A-Za-z0-9+/=]{16,}$/.test(str);
+      // twostrangers.xyz binds AAD as `${pairId} ${msgNum} ${senderPubKey}`
+      return /^.+\s+\d+\s+\S{8,}$/.test(str);
     } catch {
       return false;
     }
@@ -90,6 +98,7 @@
   }
 
   function installSubtleMirror() {
+    if (window.__tsJournalCryptoHookVersion >= HOOK_VERSION) return;
     const proto =
       (typeof window.SubtleCrypto === "function" && window.SubtleCrypto.prototype) ||
       (window.crypto && window.crypto.subtle && Object.getPrototypeOf(window.crypto.subtle));
@@ -176,6 +185,7 @@
         }
         return promise;
       };
+      window.__tsJournalCryptoHookVersion = HOOK_VERSION;
     } catch {
       // Never disrupt page crypto if properties are non-writable
     }
@@ -207,17 +217,20 @@
   }
 
   // Allow freshly re-injected bridge.js (after an extension reload) to sync live WS session context
-  window.addEventListener("message", (event) => {
-    if (event.source !== window) return;
-    if (event.data && event.data.__tsJournalRequestCtx === true) {
-      try {
-        window.postMessage(
-          { __tsJournalCtxSync: true, latestCtx: { ...latestCtx } },
-          window.location.origin
-        );
-      } catch {}
-    }
-  });
+  if (!window.__tsJournalCtxListenerInstalled && !window.__tsJournalHookInstalled) {
+    window.__tsJournalCtxListenerInstalled = true;
+    window.addEventListener("message", (event) => {
+      if (event.source !== window) return;
+      if (event.data && event.data.__tsJournalRequestCtx === true) {
+        try {
+          window.postMessage(
+            { __tsJournalCtxSync: true, latestCtx: { ...(window.__tsJournalHook?.latestCtx || latestCtx) } },
+            window.location.origin
+          );
+        } catch {}
+      }
+    });
+  }
 
   function isTargetSocket(url) {
     try {
@@ -287,6 +300,17 @@
     }
   }
 
+  const hookState = {
+    version: HOOK_VERSION,
+    latestCtx,
+    nextWsId,
+    emitFrame
+  };
+  window.__tsJournalHook = hookState;
+
+  if (window.__tsJournalHookInstalled) return;
+  window.__tsJournalHookInstalled = true;
+
   function HookedWebSocket(url, protocols) {
     const ws =
       protocols !== undefined
@@ -294,13 +318,13 @@
         : new NativeWebSocket(url);
 
     if (isTargetSocket(url)) {
-      const wsId = nextWsId++;
+      const wsId = hookState.nextWsId++;
 
       try {
         ws.addEventListener("message", (event) => {
           const payload = safeParse(event.data);
           if (payload && IN_TYPES.has(payload.t)) {
-            emitFrame("in", wsId, payload);
+            window.__tsJournalHook.emitFrame("in", wsId, payload);
           }
         });
 
@@ -309,7 +333,7 @@
           try {
             const payload = safeParse(data);
             if (payload && OUT_TYPES.has(payload.t)) {
-              emitFrame("out", wsId, payload);
+              window.__tsJournalHook.emitFrame("out", wsId, payload);
             }
           } catch {
             // Ignore hook errors

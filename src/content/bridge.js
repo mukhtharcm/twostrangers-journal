@@ -65,6 +65,147 @@
   let els = null;
   let alive = true;
   let headerMq = null;
+  let logObserver = null;
+  let domScanTimer = null;
+  let seenChatId = null;
+  const seenMsgIds = new Set();
+
+  function syncSeenChat(chatId) {
+    if (chatId !== seenChatId) {
+      seenChatId = chatId || null;
+      seenMsgIds.clear();
+    }
+  }
+
+  function markMsgSeen(chatId, msgId) {
+    if (!chatId || !Number.isFinite(msgId) || msgId === 0) return;
+    syncSeenChat(chatId);
+    seenMsgIds.add(msgId);
+  }
+
+  // Fallback DOM capture for #log: guarantees E2EE messages are never missed even if
+  // the tab wasn't refreshed after an extension update or SubtleCrypto isn't mirrored.
+  function extractMsgFromDomNode(node) {
+    if (!node || node.nodeType !== 1 || !node.classList?.contains("msg")) return null;
+    const rawId = node.dataset?.id;
+    if (rawId === undefined || rawId === "") return null;
+    const msgId = Number(rawId);
+    if (!Number.isFinite(msgId) || msgId === 0) return null;
+
+    const isMe = msgId < 0;
+    const dir = isMe ? "out" : "in";
+    const n = Math.abs(msgId);
+
+    let r;
+    const quoteBtn = node.querySelector(":scope > button.quote[data-to]");
+    if (quoteBtn) {
+      const rawTo = Number(quoteBtn.dataset.to);
+      if (Number.isFinite(rawTo) && rawTo !== 0) {
+        r = isMe ? rawTo : -rawTo;
+      }
+    }
+
+    let bubbleDiv = null;
+    for (const child of node.children) {
+      if (
+        child.tagName === "DIV" &&
+        !child.classList.contains("tools") &&
+        !child.classList.contains("reacts")
+      ) {
+        bubbleDiv = child;
+        break;
+      }
+    }
+    if (!bubbleDiv) return null;
+
+    let x = "";
+    let f = null;
+    if (node.classList.contains("gif")) {
+      const img = bubbleDiv.querySelector("img");
+      if (img && /^https:\/\/([a-z0-9-]+\.)*klipy\.com\/[\w\-./%~+=&?:]+$/i.test(img.src || "")) {
+        const w = Number(img.getAttribute("width")) || img.naturalWidth || 200;
+        const h = Number(img.getAttribute("height")) || img.naturalHeight || 200;
+        f = { u: img.src, w: Math.max(1, Math.round(w)), h: Math.max(1, Math.round(h)) };
+        const alt = String(img.alt || "").trim();
+        x = alt && alt !== "GIF" ? alt : "";
+      }
+    } else {
+      x = String(bubbleDiv.textContent || "");
+      if (x === "This message can't be read on this page.") return null;
+    }
+
+    if (!x && !f) return null;
+    return { msgId, dir, n, x, r, f };
+  }
+
+  function captureDomNode(node, immediate = false) {
+    if (!alive || !isOwner() || !ctx.activeChatId || !ctx.activePairId) return;
+    const parsed = extractMsgFromDomNode(node);
+    if (!parsed) return;
+
+    const chatId = ctx.activeChatId;
+    const pairId = ctx.activePairId;
+    syncSeenChat(chatId);
+    if (seenMsgIds.has(parsed.msgId)) return;
+
+    const ts = Date.now();
+    const snapCtx = { ...ctx };
+    const dispatch = () => {
+      if (!alive || !isOwner()) return;
+      if (ctx.activeChatId !== chatId || ctx.activePairId !== pairId) return;
+      syncSeenChat(chatId);
+      if (seenMsgIds.has(parsed.msgId)) return;
+      seenMsgIds.add(parsed.msgId);
+
+      const locked = Boolean(
+        document.querySelector("#log .note.locked") ||
+          (document.getElementById("lock") && !document.getElementById("lock").hidden)
+      );
+      const payload = {
+        t: "m",
+        i: pairId,
+        n: parsed.n,
+        x: parsed.x,
+        ...(parsed.r !== undefined ? { r: parsed.r } : {}),
+        ...(parsed.f ? { f: parsed.f } : {}),
+        ...(locked ? { e2e: true } : {})
+      };
+      dispatchWsEvent({ dir: parsed.dir, ts, payload }, snapCtx);
+    };
+
+    if (immediate) {
+      dispatch();
+    } else {
+      // Give primary ws-hook + SubtleCrypto mirror 60ms to deliver first with exact WS metadata.
+      setTimeout(dispatch, 60);
+    }
+  }
+
+  function scanLogDom() {
+    if (!alive || !isOwner() || !ctx.activeChatId || !ctx.activePairId) return;
+    const log = document.getElementById("log");
+    if (!log) return;
+    for (const node of log.querySelectorAll(":scope > .msg[data-id]")) {
+      captureDomNode(node, true);
+    }
+  }
+
+  function mountLogObserver() {
+    if (logObserver || !alive) return;
+    const log = document.getElementById("log");
+    if (!log) return;
+    logObserver = new MutationObserver((mutations) => {
+      if (!alive || !isOwner()) return;
+      for (const m of mutations) {
+        for (const node of m.addedNodes) {
+          if (node.nodeType === 1 && node.classList?.contains("msg")) {
+            captureDomNode(node, false);
+          }
+        }
+      }
+    });
+    logObserver.observe(log, { childList: true });
+  }
 
   // Keep the pill compact when the page crosses the 1120px header breakpoint.
   function onHeaderResize() {
@@ -219,9 +360,13 @@
         ctx.activePairId = lc.activePairId;
         ctx.activeCountry = lc.activeCountry || "XX";
         ctx.activeChatId = makeChatId(ctx.sessionKey, lc.activePairId);
+        syncSeenChat(ctx.activeChatId);
         sendBg({ type: "GET_HUD_STATE", chatId: ctx.activeChatId }).then((res) => {
           if (res?.hud) applyHudState(res.hud);
         });
+        // Rescue any E2EE messages already visible in #log (e.g. mid-chat extension reload)
+        clearTimeout(domScanTimer);
+        domScanTimer = setTimeout(scanLogDom, 80);
       }
       return;
     }
@@ -243,6 +388,7 @@
         ctx.activePairId = payload.i;
         if (payload.c) ctx.activeCountry = payload.c;
         ctx.activeChatId = makeChatId(ctx.sessionKey, payload.i);
+        syncSeenChat(ctx.activeChatId);
       }
     } else if (dir === "in" && payload.t === "quick") {
       ctx.quickQueue = true;
@@ -261,6 +407,7 @@
       ctx.activePairId = payload.i;
       ctx.activeCountry = payload.c || "XX";
       ctx.activeChatId = makeChatId(ctx.sessionKey, payload.i);
+      syncSeenChat(ctx.activeChatId);
       popoverOpen = false;
       openersOpen = false;
       glanceOpen = false;
@@ -272,11 +419,19 @@
       const snapCtx = { ...ctx, previousChatId };
       ctx.activePairId = null;
       ctx.activeChatId = null;
+      syncSeenChat(null);
       popoverOpen = false;
       openersOpen = false;
       glanceOpen = false;
       dispatchWsEvent({ dir, ts, payload }, snapCtx);
       return;
+    } else if (payload.t === "m" && Number.isFinite(Number(payload.n)) && (payload.x || payload.f)) {
+      const isMe = dir === "out" || Boolean(payload.me);
+      const n = Number(payload.n);
+      const chatId = payload.i ? makeChatId(ctx.sessionKey, payload.i) : ctx.activeChatId;
+      if (chatId === ctx.activeChatId) {
+        markMsgSeen(chatId, isMe ? -n : n);
+      }
     }
 
     const snapCtx = { ...ctx, previousChatId };
@@ -310,6 +465,9 @@
     if (!alive) return;
     alive = false;
     clearTimeout(saveDebounce);
+    clearTimeout(domScanTimer);
+    try { logObserver?.disconnect(); } catch {}
+    logObserver = null;
     window.removeEventListener("message", onWindowMessage);
     window.removeEventListener("pagehide", flushPendingMeta);
     try { headerMq?.removeEventListener?.("change", onHeaderResize); } catch {}
@@ -1064,6 +1222,7 @@
 
   function init() {
     mountHud();
+    mountLogObserver();
     // Ask already-running MAIN-world ws-hook for live session context (if re-injected after reload)
     try {
       window.postMessage({ __tsJournalRequestCtx: true }, window.location.origin);
