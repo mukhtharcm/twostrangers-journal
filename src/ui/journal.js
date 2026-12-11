@@ -852,7 +852,25 @@ function renderReader(syncInputs = false) {
 
       const body = document.createElement("div");
       body.dir = "auto";
-      body.append(highlightNode(ev.text, q));
+      if (ev.gif?.u && /^https:\/\/([a-z0-9-]+\.)*klipy\.com\//i.test(ev.gif.u)) {
+        const img = document.createElement("img");
+        img.className = "msg-gif";
+        img.src = ev.gif.u;
+        img.width = ev.gif.w || 220;
+        img.height = ev.gif.h || 160;
+        img.alt = ev.text || "GIF";
+        img.loading = "lazy";
+        img.referrerPolicy = "no-referrer";
+        body.appendChild(img);
+        if (ev.text && ev.text !== "[GIF]") {
+          const cap = document.createElement("div");
+          cap.className = "msg-gif-cap";
+          cap.append(highlightNode(ev.text, q));
+          body.appendChild(cap);
+        }
+      } else {
+        body.append(highlightNode(ev.text, q));
+      }
       bubble.appendChild(body);
 
       // The star sits in a small gutter beside the bubble, so grouped bursts

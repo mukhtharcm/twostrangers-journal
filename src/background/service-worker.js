@@ -303,6 +303,15 @@ async function handleWsEvent({ dir, ts, payload }, ctx) {
     return updated;
   });
 
+  // Avoid clobbering the HUD if a late async-decrypted message arrives right after skipping to another chat.
+  if (ctx?.activeChatId && ctx.activeChatId !== chatId) {
+    const active = await loadOrCreateChat(ctx.activeChatId, null);
+    return { hud: await buildHudState(active, settings) };
+  }
+  if (!ctx?.activeChatId && payload.t === "m") {
+    return { hud: await buildHudState(null, settings) };
+  }
+
   return { hud: await buildHudState(chat, settings) };
 }
 

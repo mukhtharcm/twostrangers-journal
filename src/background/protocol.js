@@ -13,6 +13,17 @@ const GAME_LABELS = {
 };
 
 const RPS_NAMES = ["Rock", "Paper", "Scissors"];
+const KLIPY_GIF_RE = /^https:\/\/([a-z0-9-]+\.)*klipy\.com\/[\w\-./%~+=&?:]+$/i;
+
+export function normalizeGif(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const { u, w, h } = raw;
+  if (typeof u !== "string" || u.length > 600 || !KLIPY_GIF_RE.test(u)) return null;
+  if (!Number.isInteger(w) || !Number.isInteger(h) || w < 1 || h < 1 || w > 4000 || h > 4000) {
+    return null;
+  }
+  return { u, w, h };
+}
 
 export function makeChatId(sessionKey, pairId) {
   return `${sessionKey || "anon"}:${pairId}`;
@@ -154,12 +165,14 @@ export function applyMessageEvent(chat, { dir, ts, payload }) {
   let changed = false;
 
   if (payload.t === "m") {
-    // Outgoing: { t: "m", i, n, x, r? } -> msgId = -n, replyTo = r (already in our ID space)
-    // Incoming replay of own message: { t: "m", i, n, x, r?, me: true } -> msgId = -n, replyTo = r
-    // Incoming from stranger: { t: "m", i, n, x, r? } -> msgId = +n, replyTo = r ? -r : undefined
+    // Outgoing: { t: "m", i, n, x, r?, f?, e2e? } -> msgId = -n, replyTo = r (already in our ID space)
+    // Incoming replay of own message: { t: "m", i, n, x, r?, f?, me: true } -> msgId = -n, replyTo = r
+    // Incoming from stranger: { t: "m", i, n, x, r?, f?, e2e? } -> msgId = +n, replyTo = r ? -r : undefined
     const isMe = dir === "out" || Boolean(payload.me);
     const n = Number(payload.n);
-    const text = typeof payload.x === "string" ? payload.x : "";
+    const gif = normalizeGif(payload.f);
+    const rawText = typeof payload.x === "string" ? payload.x : "";
+    const text = rawText || (gif ? "[GIF]" : "");
     if (!Number.isFinite(n) || n <= 0 || !text) {
       return { chat: next, changed: false };
     }
@@ -181,6 +194,11 @@ export function applyMessageEvent(chat, { dir, ts, payload }) {
         ts: now
       };
       if (replyTo !== undefined) entry.replyTo = replyTo;
+      if (gif) entry.gif = gif;
+      if (payload.e2e === true) {
+        entry.e2e = true;
+        next.e2e = true;
+      }
       next.events.push(entry);
       if (!next.firstMsgAt) {
         next.firstMsgAt = now;
