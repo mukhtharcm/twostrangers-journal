@@ -185,11 +185,103 @@ function sendBg(msg) {
   });
 }
 
-function downloadBlob(blob, filename) {
-  const url = URL.createObjectURL(blob);
-  const triggerAnchor = () => {
-    // Append inside an open top-layer <dialog> if present — showModal() marks document.body inert,
-    // which causes Chrome to silently ignore a.click() on nodes appended directly to document.body!
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error || new Error("FileReader failed"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function waitChromeDownload(downloadId, timeoutMs = 6000) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { chrome.downloads.onChanged.removeListener(onChanged); } catch {}
+      resolve(result);
+    };
+    const inspect = () => {
+      chrome.downloads.search({ id: downloadId }, (items) => {
+        const item = items?.[0];
+        if (!item) return;
+        if (item.state === "complete") {
+          finish({ ok: true, path: item.filename || "", method: "chrome.downloads" });
+        } else if (item.state === "interrupted") {
+          finish({ ok: false, error: item.error || "INTERRUPTED", method: "chrome.downloads" });
+        }
+      });
+    };
+    const onChanged = (delta) => {
+      if (delta.id !== downloadId) return;
+      if (delta.state?.current === "complete" || delta.state?.current === "interrupted") {
+        inspect();
+      }
+    };
+    chrome.downloads.onChanged.addListener(onChanged);
+    const timer = setTimeout(() => {
+      chrome.downloads.search({ id: downloadId }, (items) => {
+        const item = items?.[0];
+        if (item?.filename) {
+          finish({ ok: true, path: item.filename, method: "chrome.downloads" });
+        } else {
+          finish({ ok: true, path: "", method: "chrome.downloads" });
+        }
+      });
+    }, timeoutMs);
+    inspect();
+  });
+}
+
+async function downloadBlob(blob, filename) {
+  let chromeErr = "";
+
+  // Tier 1: Chrome Downloads API with data: URL (reliable across Side Panel, modals & full tabs).
+  if (typeof chrome !== "undefined" && chrome.downloads && typeof chrome.downloads.download === "function") {
+    try {
+      const url = blob.size <= 15 * 1024 * 1024 ? await blobToDataUrl(blob) : URL.createObjectURL(blob);
+      const isBlobUrl = url.startsWith("blob:");
+      const started = await new Promise((resolve) => {
+        chrome.downloads.download({ url, filename, conflictAction: "uniquify", saveAs: false }, (downloadId) => {
+          const err = chrome.runtime.lastError?.message;
+          if (err || !downloadId) resolve({ ok: false, error: err || "No downloadId" });
+          else resolve({ ok: true, downloadId });
+        });
+      });
+      if (started.ok) {
+        const done = await waitChromeDownload(started.downloadId);
+        if (isBlobUrl) setTimeout(() => URL.revokeObjectURL(url), 10000);
+        if (done.ok) return done;
+        chromeErr = done.error || "Interrupted";
+      } else {
+        if (isBlobUrl) URL.revokeObjectURL(url);
+        chromeErr = started.error || "Download rejected";
+      }
+    } catch (err) {
+      chromeErr = err?.message || String(err);
+    }
+  }
+
+  // Tier 2: Native File System Access Save Picker (works offline without Chrome Downloads).
+  if (typeof window.showSaveFilePicker === "function") {
+    try {
+      const handle = await window.showSaveFilePicker({ suggestedName: filename });
+      const writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      return { ok: true, path: handle.name || filename, method: "savePicker" };
+    } catch (err) {
+      if (err?.name === "AbortError") return { ok: false, cancelled: true };
+      chromeErr = chromeErr || err?.message || String(err);
+    }
+  }
+
+  // Tier 3: Anchor fallback inside open top-layer <dialog> (never inert document.body).
+  try {
+    const url = URL.createObjectURL(blob);
     const host = document.querySelector("dialog[open]") || document.body;
     const a = document.createElement("a");
     a.href = url;
@@ -199,27 +291,21 @@ function downloadBlob(blob, filename) {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 15000);
-  };
-
-  if (typeof chrome !== "undefined" && chrome.downloads && typeof chrome.downloads.download === "function") {
-    try {
-      chrome.downloads.download({ url, filename, saveAs: false }, (downloadId) => {
-        if (chrome.runtime.lastError || !downloadId) {
-          triggerAnchor();
-          return;
-        }
-        setTimeout(() => URL.revokeObjectURL(url), 30000);
-      });
-      return;
-    } catch {
-      // Fall through to anchor download
-    }
+    return { ok: true, path: "", method: "anchor", warning: chromeErr };
+  } catch (err) {
+    return { ok: false, error: chromeErr || err?.message || String(err) };
   }
-  triggerAnchor();
 }
 
 function downloadFile(content, filename, mime) {
-  downloadBlob(new Blob([content], { type: mime }), filename);
+  return downloadBlob(new Blob([content], { type: mime }), filename);
+}
+
+function formatDownloadResult(res, fallbackName, extra = "") {
+  if (res?.cancelled) return "Save cancelled.";
+  if (!res?.ok) return `Download failed: ${res?.error || "Unknown error"}`;
+  const where = res.path ? `Saved to ${res.path}` : `Saved ${fallbackName}`;
+  return extra ? `${where} (${extra})` : where;
 }
 
 /** Turn a canvas data URL into a Blob without another network/DOM round trip. */
@@ -1460,8 +1546,8 @@ async function shareMapPng() {
       metric: state.mapMetric
     });
     const name = `twostrangers-map-${formatIsoDate(Date.now())}.png`;
-    downloadBlob(dataUrlToBlob(dataUrl), name);
-    showToast(`Saved ${name}`);
+    const res = await downloadBlob(dataUrlToBlob(dataUrl), name);
+    showToast(formatDownloadResult(res, name));
   } catch (err) {
     showToast(`Could not build the PNG: ${err?.message || err}`);
   } finally {
@@ -1678,7 +1764,7 @@ function exportFilename(chat, theirName, ext) {
   );
 }
 
-el("ce-html").addEventListener("click", () => {
+el("ce-html").addEventListener("click", async () => {
   const chat = getSelectedChat();
   if (!chat) return;
   const opts = currentExportOpts();
@@ -1689,9 +1775,10 @@ el("ce-html").addEventListener("click", () => {
     includeHighlights: true
   });
   const name = exportFilename(chat, opts.theirName, "html");
-  downloadFile(html, name, "text/html;charset=utf-8");
-  ceMsg.textContent = `Saved ${name}`;
-  showToast(`Saved ${name}`);
+  const res = await downloadFile(html, name, "text/html;charset=utf-8");
+  const msg = formatDownloadResult(res, name);
+  ceMsg.textContent = msg;
+  showToast(msg);
 });
 
 el("ce-copy-txt").addEventListener("click", async () => {
@@ -1715,7 +1802,7 @@ el("ce-copy-txt").addEventListener("click", async () => {
   }
 });
 
-el("ce-txt").addEventListener("click", () => {
+el("ce-txt").addEventListener("click", async () => {
   const chat = getSelectedChat();
   if (!chat) return;
   const opts = currentExportOpts();
@@ -1726,12 +1813,13 @@ el("ce-txt").addEventListener("click", () => {
     includeTimestamps: true
   });
   const name = exportFilename(chat, opts.theirName, "txt");
-  downloadFile(txt, name, "text/plain;charset=utf-8");
-  ceMsg.textContent = `Saved ${name}`;
-  showToast(`Saved ${name}`);
+  const res = await downloadFile(txt, name, "text/plain;charset=utf-8");
+  const msg = formatDownloadResult(res, name);
+  ceMsg.textContent = msg;
+  showToast(msg);
 });
 
-el("ce-md").addEventListener("click", () => {
+el("ce-md").addEventListener("click", async () => {
   const chat = getSelectedChat();
   if (!chat) return;
   const opts = currentExportOpts();
@@ -1741,12 +1829,13 @@ el("ce-md").addEventListener("click", () => {
     includeNotes: opts.includeNotes
   });
   const name = exportFilename(chat, opts.theirName, "md");
-  downloadFile(md, name, "text/markdown;charset=utf-8");
-  ceMsg.textContent = `Saved ${name}`;
-  showToast(`Saved ${name}`);
+  const res = await downloadFile(md, name, "text/markdown;charset=utf-8");
+  const msg = formatDownloadResult(res, name);
+  ceMsg.textContent = msg;
+  showToast(msg);
 });
 
-el("ce-json").addEventListener("click", () => {
+el("ce-json").addEventListener("click", async () => {
   const chat = getSelectedChat();
   if (!chat) return;
   const opts = currentExportOpts();
@@ -1755,9 +1844,10 @@ el("ce-json").addEventListener("click", () => {
     opts.includeNotes ? state.countryNotes[chat.country] || null : null
   );
   const name = exportFilename(chat, opts.theirName, "json");
-  downloadFile(json, name, "application/json;charset=utf-8");
-  ceMsg.textContent = `Saved ${name}`;
-  showToast(`Saved ${name}`);
+  const res = await downloadFile(json, name, "application/json;charset=utf-8");
+  const msg = formatDownloadResult(res, name);
+  ceMsg.textContent = msg;
+  showToast(msg);
 });
 
 rDelete.addEventListener("click", async () => {
@@ -1833,36 +1923,44 @@ el("btn-export").addEventListener("click", () => {
   modalExport.showModal();
 });
 
-el("exp-md-filtered").addEventListener("click", () => {
+el("exp-md-filtered").addEventListener("click", async () => {
   const filtered = getFilteredChats();
   const md = chatsToMarkdownBundle(filtered, state.countryNotes);
   const suffix = state.selectedCountry ? getCountryName(state.selectedCountry) : "archive";
   const name = makeSafeFilename(`twostrangers-${suffix}-${formatIsoDate(Date.now())}`, "md");
-  downloadFile(md, name, "text/markdown;charset=utf-8");
-  exportMsg.textContent = `Downloaded ${name} (${filtered.length} chats).`;
+  exportMsg.textContent = "Saving…";
+  const res = await downloadFile(md, name, "text/markdown;charset=utf-8");
+  exportMsg.textContent = formatDownloadResult(res, name, `${filtered.length} chats`);
 });
 
-el("exp-json-all").addEventListener("click", () => {
+el("exp-json-all").addEventListener("click", async () => {
   const json = chatsToJson(state.chats, state.countryNotes, state.pairings);
   const name = makeSafeFilename(`twostrangers-backup-${formatIsoDate(Date.now())}`, "json");
-  downloadFile(json, name, "application/json;charset=utf-8");
-  exportMsg.textContent = `Downloaded ${name} (${state.chats.length} chats, ${state.pairings.length} pairings).`;
-  markBackupDone();
+  exportMsg.textContent = "Saving…";
+  const res = await downloadFile(json, name, "application/json;charset=utf-8");
+  exportMsg.textContent = formatDownloadResult(
+    res,
+    name,
+    `${state.chats.length} chats, ${state.pairings.length} pairings`
+  );
+  if (res?.ok) markBackupDone();
 });
 
-el("exp-csv-filtered").addEventListener("click", () => {
+el("exp-csv-filtered").addEventListener("click", async () => {
   const filtered = getFilteredChats();
   const csv = chatsToCsv(filtered);
   const name = makeSafeFilename(`twostrangers-${formatIsoDate(Date.now())}`, "csv");
-  downloadFile(csv, name, "text/csv;charset=utf-8");
-  exportMsg.textContent = `Downloaded ${name} (${filtered.length} chats).`;
+  exportMsg.textContent = "Saving…";
+  const res = await downloadFile(csv, name, "text/csv;charset=utf-8");
+  exportMsg.textContent = formatDownloadResult(res, name, `${filtered.length} chats`);
 });
 
-el("exp-csv-pairings").addEventListener("click", () => {
+el("exp-csv-pairings").addEventListener("click", async () => {
   const csv = pairingsToCsv(state.pairings);
   const name = makeSafeFilename(`twostrangers-pairings-${formatIsoDate(Date.now())}`, "csv");
-  downloadFile(csv, name, "text/csv;charset=utf-8");
-  exportMsg.textContent = `Downloaded ${name} (${state.pairings.length} pairings).`;
+  exportMsg.textContent = "Saving…";
+  const res = await downloadFile(csv, name, "text/csv;charset=utf-8");
+  exportMsg.textContent = formatDownloadResult(res, name, `${state.pairings.length} pairings`);
 });
 
 el("imp-json-file").addEventListener("change", async (e) => {
