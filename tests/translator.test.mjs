@@ -522,22 +522,32 @@ test("buildTranslateMessages includes a clearly separated context block", () => 
   assert.ok(user.slice(contextAt, translateAt).includes("nothing much"));
 });
 
-test("buildTranslateMessages keeps only the last four context messages", () => {
-  const ctx = [
-    { sender: "them", text: "one" },
-    { sender: "them", text: "two" },
-    { sender: "me", text: "three" },
-    { sender: "them", text: "four" },
-    { sender: "me", text: "five" },
-    { sender: "them", text: "six" }
-  ];
-  const user = buildTranslateMessages({ text: "seven", targetLang: "en", context: ctx })[1].content;
-  assert.equal(user.includes("one"), false);
-  assert.equal(user.includes("two"), false);
-  assert.ok(user.includes("three"));
-  assert.ok(user.includes("six"));
+test("buildTranslateMessages keeps only the last ten context messages", () => {
+  const ctx = Array.from({ length: 13 }, (_, idx) => ({
+    sender: idx % 2 === 0 ? "them" : "me",
+    text: `line-${idx + 1}`
+  }));
+  const user = buildTranslateMessages({ text: "latest", targetLang: "en", context: ctx })[1].content;
+  assert.equal(user.includes("line-1\n"), false);
+  assert.equal(user.includes("line-3\n"), false);
+  assert.ok(user.includes("line-4"));
+  assert.ok(user.includes("line-13"));
   const listed = user.split("\n").filter((line) => /^(me|them): /.test(line));
-  assert.equal(listed.length, 4);
+  assert.equal(listed.length, 10);
+});
+
+test("buildTranslateMessages includes replyToText as reference above the target message", () => {
+  const [, msg] = buildTranslateMessages({
+    text: "是的",
+    targetLang: "en",
+    context: [{ sender: "them", text: "recent line" }],
+    replyToText: "哇塞，你弟弟还在上大学吗"
+  });
+  const replyAt = msg.content.indexOf("Replying directly to this earlier message");
+  const targetAt = msg.content.indexOf("Translate ONLY this message:");
+  assert.ok(replyAt !== -1, "expected reply reference block");
+  assert.ok(replyAt < targetAt, "reply reference must precede target message");
+  assert.ok(msg.content.includes("哇塞，你弟弟还在上大学吗"));
 });
 
 test("buildTranslateMessages ignores junk context entries", () => {

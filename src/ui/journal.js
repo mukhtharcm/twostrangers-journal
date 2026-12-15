@@ -843,11 +843,11 @@ function isTranslatorReady(cfg) {
   return Boolean(cfg.baseUrl && cfg.model && (!preset.requiresKey || cfg.apiKey));
 }
 
-/** Up to 3 messages before `index` in this chat, as reference for pronouns/slang. */
+/** Up to 10 messages before `index` in this chat, as reference for pronouns/slang/topic. */
 function buildTranslateContext(chat, index) {
   const events = chat?.events || [];
   const context = [];
-  for (let i = Math.min(index, events.length) - 1; i >= 0 && context.length < 3; i--) {
+  for (let i = Math.min(index, events.length) - 1; i >= 0 && context.length < 10; i--) {
     const prev = events[i];
     if (prev?.kind !== "msg") continue;
     const text = String(prev.text || "").trim();
@@ -855,6 +855,12 @@ function buildTranslateContext(chat, index) {
     context.unshift({ sender: prev.sender === "me" ? "me" : "them", text });
   }
   return context;
+}
+
+function findReplyQuoteText(chat, ev) {
+  if (ev?.replyTo === undefined || ev?.replyTo === null) return "";
+  const target = (chat?.events || []).find((e) => e?.kind === "msg" && e.msgId === ev.replyTo);
+  return String(target?.text || "").trim().slice(0, 240);
 }
 
 function makeTranslateButton(ev, bubble, chat, index) {
@@ -894,6 +900,7 @@ async function toggleMessageTranslation(ev, bubble, chat, index, btn) {
   const targetLang = cfg.myLanguage || "en";
   const sourceLang = getDefaultLanguageForCountry(chat.country).code || "auto";
   const context = buildTranslateContext(chat, index);
+  const replyToText = findReplyQuoteText(chat, ev);
 
   btn.disabled = true;
   btn.textContent = "…";
@@ -920,7 +927,8 @@ async function toggleMessageTranslation(ev, bubble, chat, index, btn) {
         text: ev.text,
         targetLang,
         sourceLang,
-        context
+        context,
+        replyToText
       });
       if (!res?.ok) {
         showToast(res?.error || "Translation failed");

@@ -1354,12 +1354,14 @@
     (document.head || document.documentElement).appendChild(style);
   }
 
-  /** { sender: "me" | "them", text } for the last few messages, used as pronoun context. */
-  function getRecentContext(limit = 4) {
+  /** { sender: "me" | "them", text } for the last N messages before excludeNode, used as pronoun/topic context. */
+  function getRecentContext(limit = 10, excludeNode = null) {
     const log = document.getElementById("log");
     if (!log) return [];
-    const max = Math.max(1, Number(limit) || 4);
-    const nodes = Array.from(log.querySelectorAll(":scope > .msg[data-id]")).slice(-max);
+    const max = Math.max(1, Number(limit) || 10);
+    const allNodes = Array.from(log.querySelectorAll(":scope > .msg[data-id]"));
+    const filtered = excludeNode ? allNodes.filter((n) => n !== excludeNode) : allNodes;
+    const nodes = filtered.slice(-max);
     const out = [];
     for (const node of nodes) {
       const parsed = extractMsgFromDomNode(node);
@@ -1369,6 +1371,18 @@
       out.push({ sender: parsed.msgId < 0 ? "me" : "them", text });
     }
     return out;
+  }
+
+  function getActiveDraftReplyQuote() {
+    const bar = document.getElementById("reply");
+    if (!bar || bar.hidden) return "";
+    const span = bar.querySelector("span");
+    return String(span?.textContent || "").trim().slice(0, 240);
+  }
+
+  function getNodeReplyQuote(node) {
+    const q = node?.querySelector?.(":scope > button.quote");
+    return String(q?.textContent || "").trim().slice(0, 240);
   }
 
   // Chrome on-device Translator: cache the create() promise per language pair.
@@ -1389,7 +1403,7 @@
     return cached;
   }
 
-  async function requestTranslation(text, targetLang, sourceLang = "auto", context = []) {
+  async function requestTranslation(text, targetLang, sourceLang = "auto", context = [], replyToText = "") {
     const provider = translatorSettings().provider;
     if (provider === "chrome") {
       const target = targetLang || "en";
@@ -1415,7 +1429,8 @@
       text,
       targetLang,
       sourceLang,
-      context: Array.isArray(context) ? context : []
+      context: Array.isArray(context) ? context : [],
+      replyToText: String(replyToText || "")
     });
     return res || { ok: false, error: "Extension connection lost — reload the page" };
   }
@@ -1448,7 +1463,13 @@
     if (!original) return;
 
     translatedNodes.add(node);
-    requestTranslation(parsed.x, myLanguageCode(), peerLanguage() || "auto", getRecentContext(4))
+    requestTranslation(
+      parsed.x,
+      myLanguageCode(),
+      peerLanguage() || "auto",
+      getRecentContext(10, node),
+      getNodeReplyQuote(node)
+    )
       .then((res) => {
         if (!alive) return;
         if (res?.ok && !res.skipped && res.translated) {
@@ -1486,7 +1507,13 @@
     }
     setTranslateStatus("Translating…");
 
-    requestTranslation(original, peerLanguage(), myLanguageCode(), getRecentContext(4))
+    requestTranslation(
+      original,
+      peerLanguage(),
+      myLanguageCode(),
+      getRecentContext(10),
+      getActiveDraftReplyQuote()
+    )
       .then((res) => {
         if (!alive) return;
         if (res?.ok && res.translated) {

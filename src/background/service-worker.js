@@ -543,7 +543,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           break;
         }
         case "TRANSLATE_TEXT": {
-          const { text, targetLang, sourceLang = "auto", context = [] } = msg;
+          const { text, targetLang, sourceLang = "auto", context = [], replyToText = "" } = msg;
           const settings = await getSettings();
           const cfg = normalizeTranslatorConfig(settings.translator);
 
@@ -572,7 +572,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             }
           }
 
-          const res = await translateViaOpenAI({ config: cfg, text, targetLang, sourceLang, context });
+          const res = await translateViaOpenAI({ config: cfg, text, targetLang, sourceLang, context, replyToText });
           sendResponse({ ok: true, translated: res.translated, model: res.model });
           break;
         }

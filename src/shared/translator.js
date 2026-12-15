@@ -178,7 +178,7 @@ const UNIVERSAL_TOKENS = new Set([
 // Deliberately NOT in the list: "kkk". It reads as laughter in Brazil but as
 // something else entirely in English, so it must always go through translation.
 
-const MAX_CONTEXT_MESSAGES = 4;
+const MAX_CONTEXT_MESSAGES = 10;
 const URL_PATTERN = /\b(?:https?:\/\/|www\.)[^\s<>"']+/gi;
 
 function asString(value) {
@@ -331,7 +331,7 @@ export function shouldSkipTranslation(text, targetLangCode) {
  * `context` is reference material only: the prompt keeps it in its own block so the
  * model resolves pronouns and slang without re-translating (or echoing) earlier lines.
  */
-export function buildTranslateMessages({ text, targetLang, sourceLang = "auto", context = [] } = {}) {
+export function buildTranslateMessages({ text, targetLang, sourceLang = "auto", context = [], replyToText = "" } = {}) {
   const target = getLanguageInfo(targetLang || "en");
   const message = asString(text);
   const source = normalizeLanguageCode(sourceLang, "auto");
@@ -368,16 +368,26 @@ export function buildTranslateMessages({ text, targetLang, sourceLang = "auto", 
     }
   }
   const recent = contextLines.slice(-MAX_CONTEXT_MESSAGES);
+  const replyQuote = asString(replyToText).replace(/\s+/g, " ").trim().slice(0, 240);
 
   let user;
-  if (recent.length) {
-    user = [
-      "Recent context (for reference only — do NOT translate or repeat these):",
-      ...recent,
-      "",
-      "Translate ONLY this message:",
-      message
-    ].join("\n");
+  if (recent.length || replyQuote) {
+    const parts = [];
+    if (recent.length) {
+      parts.push(
+        "Recent context (for reference only — do NOT translate or repeat these):",
+        ...recent,
+        ""
+      );
+    }
+    if (replyQuote) {
+      parts.push(
+        `Replying directly to this earlier message (reference only — do NOT translate): "${replyQuote}"`,
+        ""
+      );
+    }
+    parts.push("Translate ONLY this message:", message);
+    user = parts.join("\n");
   } else {
     user = [`Translate this message into ${target.name}:`, "", message].join("\n");
   }
@@ -427,6 +437,7 @@ export async function translateViaOpenAI({
   targetLang,
   sourceLang = "auto",
   context = [],
+  replyToText = "",
   fetchImpl = globalThis.fetch,
   timeoutMs = 15000
 } = {}) {
@@ -460,7 +471,7 @@ export async function translateViaOpenAI({
 
   const body = JSON.stringify({
     model: cfg.model,
-    messages: buildTranslateMessages({ text, targetLang, sourceLang, context }),
+    messages: buildTranslateMessages({ text, targetLang, sourceLang, context, replyToText }),
     temperature: 0.2,
     max_tokens: 400
   });
