@@ -29,7 +29,20 @@ import {
   extractHighlights
 } from "../shared/analytics.js";
 import { renderWorldMap, exportWorldMapPng } from "./world-map.js";
-import { DEFAULT_OPENERS } from "../shared/db.js";
+import {
+  DEFAULT_OPENERS,
+  getAllChats,
+  getAllCountryNotes,
+  getAllPairings,
+  getSettings
+} from "../shared/db.js";
+import {
+  TRANSLATOR_PRESETS,
+  SUPPORTED_LANGUAGES,
+  normalizeTranslatorConfig,
+  getOriginPattern,
+  getDefaultLanguageForCountry
+} from "../shared/translator.js";
 
 const RELEASES_URL =
   "https://api.github.com/repos/mukhtharcm/twostrangers-journal/releases/latest";
@@ -817,6 +830,124 @@ async function toggleMessageHighlight(ev, btn, bubble) {
   showToast("Couldn't save that highlight");
 }
 
+/* ---- Per-message translation (reader) ---- */
+
+function translatorConfig() {
+  return normalizeTranslatorConfig(state.settings?.translator);
+}
+
+function isTranslatorReady(cfg) {
+  if (!cfg) return false;
+  if (cfg.provider === "chrome") return true;
+  const preset = TRANSLATOR_PRESETS[cfg.provider] || {};
+  return Boolean(cfg.baseUrl && cfg.model && (!preset.requiresKey || cfg.apiKey));
+}
+
+/** Up to 3 messages before `index` in this chat, as reference for pronouns/slang. */
+function buildTranslateContext(chat, index) {
+  const events = chat?.events || [];
+  const context = [];
+  for (let i = Math.min(index, events.length) - 1; i >= 0 && context.length < 3; i--) {
+    const prev = events[i];
+    if (prev?.kind !== "msg") continue;
+    const text = String(prev.text || "").trim();
+    if (!text) continue;
+    context.unshift({ sender: prev.sender === "me" ? "me" : "them", text });
+  }
+  return context;
+}
+
+function makeTranslateButton(ev, bubble, chat, index) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "msg-tr";
+  btn.textContent = "\u6587A";
+  btn.title = "Translate this message";
+  btn.setAttribute("aria-label", "Translate this message");
+  btn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    toggleMessageTranslation(ev, bubble, chat, index, btn);
+  });
+  return btn;
+}
+
+async function toggleMessageTranslation(ev, bubble, chat, index, btn) {
+  const existing = bubble.querySelector(".bubble-tr");
+  if (existing) {
+    existing.hidden = !existing.hidden;
+    btn.classList.toggle("on", !existing.hidden);
+    return;
+  }
+
+  const cfg = translatorConfig();
+  if (!isTranslatorReady(cfg)) {
+    showToast("Set up Live Translator in Settings first");
+    return;
+  }
+
+  const text = String(ev.text || "").trim();
+  if (!text || text === "[GIF]") {
+    showToast("Nothing to translate in this message");
+    return;
+  }
+
+  const targetLang = cfg.myLanguage || "en";
+  const sourceLang = getDefaultLanguageForCountry(chat.country).code || "auto";
+  const context = buildTranslateContext(chat, index);
+
+  btn.disabled = true;
+  btn.textContent = "…";
+  try {
+    let translated = "";
+    if (cfg.provider === "chrome") {
+      const ChromeTranslator = typeof window !== "undefined" ? window.Translator : undefined;
+      if (!ChromeTranslator || typeof ChromeTranslator.create !== "function") {
+        showToast("Chrome on-device Translator is not available here");
+        return;
+      }
+      const translator = await ChromeTranslator.create({
+        sourceLanguage: sourceLang,
+        targetLanguage: targetLang
+      });
+      try {
+        translated = await translator.translate(text);
+      } finally {
+        try { translator.destroy?.(); } catch { /* ignore */ }
+      }
+    } else {
+      const res = await sendBg({
+        type: "TRANSLATE_TEXT",
+        text: ev.text,
+        targetLang,
+        sourceLang,
+        context
+      });
+      if (!res?.ok) {
+        showToast(res?.error || "Translation failed");
+        return;
+      }
+      translated = String(res.translated || "").trim();
+    }
+
+    if (!translated) {
+      showToast("Translation came back empty");
+      return;
+    }
+
+    const node = document.createElement("div");
+    node.className = "bubble-tr";
+    node.dir = "auto";
+    node.textContent = translated;
+    bubble.appendChild(node);
+    btn.classList.add("on");
+  } catch (err) {
+    showToast(err?.message || "Translation failed");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "\u6587A";
+  }
+}
+
 function renderReader(syncInputs = false) {
   const chat = getSelectedChat();
   if (!chat) {
@@ -973,11 +1104,14 @@ function renderReader(syncInputs = false) {
       }
       bubble.appendChild(body);
 
-      // The star sits in a small gutter beside the bubble, so grouped bursts
+      // Star + translate ride in a small gutter beside the bubble, so grouped bursts
       // keep their tight spacing (no extra line per message).
+      const gutter = document.createElement("div");
+      gutter.className = "msg-gutter";
+      gutter.append(makeStarButton(ev, bubble), makeTranslateButton(ev, bubble, chat, i));
       const line = document.createElement("div");
       line.className = "msg-line";
-      line.append(makeStarButton(ev, bubble), bubble);
+      line.append(gutter, bubble);
       row.appendChild(line);
 
       const reactList = [];
@@ -1572,17 +1706,84 @@ function renderAll(syncReaderInputs = false) {
   renderReader(syncReaderInputs);
 }
 
-async function loadData(preserveSelection = true) {
-  const res = await sendBg({ type: "GET_ALL_DATA" });
-  if (!res?.ok) return;
-  state.chats = res.chats || [];
-  state.countryNotes = res.countryNotes || {};
-  state.pairings = res.pairings || [];
-  state.settings = res.settings || state.settings;
-  if (!preserveSelection || !state.chats.some((c) => c.id === state.selectedChatId)) {
-    state.selectedChatId = null;
+/**
+ * Startup resilience: an MV3 service worker can be cold or mid-restart when the journal
+ * asks for data, and a single failed round trip used to leave `state.chats = []` with a
+ * blank archive. Retry a couple of times (250ms, 600ms), then read IndexedDB directly.
+ */
+let initialLoadDone = false;
+let loadInFlight = null;
+
+const LOAD_RETRY_DELAYS = [0, 250, 600];
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchDataFromWorker() {
+  for (let attempt = 0; attempt < LOAD_RETRY_DELAYS.length; attempt++) {
+    if (LOAD_RETRY_DELAYS[attempt]) await sleep(LOAD_RETRY_DELAYS[attempt]);
+    const res = await sendBg({ type: "GET_ALL_DATA" });
+    if (res?.ok) return res;
   }
-  renderAll(true);
+  return null;
+}
+
+/** Same payload shape as GET_ALL_DATA, straight from the shared IndexedDB layer. */
+async function fetchDataFromDb() {
+  const [chats, countryNotes, pairings, settings] = await Promise.all([
+    getAllChats(),
+    getAllCountryNotes(),
+    getAllPairings(),
+    getSettings()
+  ]);
+  return {
+    ok: true,
+    source: "indexeddb",
+    chats: chats || [],
+    countryNotes: countryNotes || {},
+    pairings: pairings || [],
+    settings: settings || state.settings
+  };
+}
+
+async function loadData(preserveSelection = true) {
+  if (loadInFlight) return loadInFlight;
+
+  loadInFlight = (async () => {
+    let res = null;
+    try {
+      res = await fetchDataFromWorker();
+    } catch {
+      res = null;
+    }
+
+    if (!res?.ok) {
+      try {
+        res = await fetchDataFromDb();
+      } catch (err) {
+        res = { ok: false, error: err?.message || String(err) };
+      }
+    }
+
+    if (!res?.ok) return;
+
+    state.chats = res.chats || [];
+    state.countryNotes = res.countryNotes || {};
+    state.pairings = res.pairings || [];
+    state.settings = res.settings || state.settings;
+    if (!preserveSelection || !state.chats.some((c) => c.id === state.selectedChatId)) {
+      state.selectedChatId = null;
+    }
+    initialLoadDone = true;
+    renderAll(true);
+  })();
+
+  try {
+    await loadInFlight;
+  } finally {
+    loadInFlight = null;
+  }
 }
 
 async function updateChatMeta(chatId, patch) {
@@ -1987,12 +2188,204 @@ el("btn-settings").addEventListener("click", () => {
   el("set-hud").checked = state.settings.showHud !== false;
   el("set-savemode").value = state.settings.saveMode || "any";
   renderOpeners();
+  populateTranslatorForm();
   updateCurrent.textContent = `v${currentVersion()}`;
   updateResult.hidden = true;
   updateResult.textContent = "";
   updateResult.className = "update-result";
   modalSettings.showModal();
 });
+
+/* ---- Live translator settings ---- */
+
+const TR_PROVIDER = () => el("tr-provider");
+const TR_BASEURL = () => el("tr-baseurl");
+const TR_APIKEY = () => el("tr-apikey");
+const TR_MODEL = () => el("tr-model");
+const TR_MYLANG = () => el("tr-mylang");
+const TR_RESULT = () => el("tr-test-result");
+
+function setTranslatorResult(message, cls = "") {
+  const box = TR_RESULT();
+  box.hidden = false;
+  box.className = cls ? `update-result ${cls}` : "update-result";
+  box.textContent = message;
+}
+
+function clearTranslatorResult() {
+  const box = TR_RESULT();
+  box.hidden = true;
+  box.className = "update-result";
+  box.textContent = "";
+}
+
+function fillLanguageSelect(select, selected) {
+  select.innerHTML = "";
+  for (const lang of SUPPORTED_LANGUAGES) {
+    const opt = document.createElement("option");
+    opt.value = lang.code;
+    opt.textContent = `${lang.name} (${lang.code})`;
+    select.appendChild(opt);
+  }
+  select.value = selected || "en";
+  if (!select.value) select.value = "en";
+}
+
+function populateTranslatorForm() {
+  const cfg = translatorConfig();
+
+  const providerSel = TR_PROVIDER();
+  providerSel.innerHTML = "";
+  for (const id of Object.keys(TRANSLATOR_PRESETS)) {
+    const preset = TRANSLATOR_PRESETS[id];
+    const opt = document.createElement("option");
+    opt.value = preset.id || id;
+    opt.textContent = preset.label || id;
+    providerSel.appendChild(opt);
+  }
+  providerSel.value = cfg.provider;
+  if (!providerSel.value) providerSel.value = "ollama_cloud";
+
+  TR_BASEURL().value = cfg.baseUrl || "";
+  TR_APIKEY().value = cfg.apiKey || "";
+  TR_MODEL().value = cfg.model || "";
+  fillLanguageSelect(TR_MYLANG(), cfg.myLanguage);
+
+  el("tr-hint").textContent = "";
+  clearTranslatorResult();
+  syncTranslatorFields();
+}
+
+/** Chrome on-device needs no endpoint/key/model, so hide those fields for it. */
+function syncTranslatorFields() {
+  const provider = TR_PROVIDER().value;
+  const preset = TRANSLATOR_PRESETS[provider] || TRANSLATOR_PRESETS.ollama_cloud;
+  const isChrome = provider === "chrome";
+  el("tr-baseurl-wrap").hidden = isChrome;
+  el("tr-apikey-wrap").hidden = isChrome;
+  el("tr-model-wrap").hidden = isChrome;
+  TR_APIKEY().placeholder = preset.keyPlaceholder || "API key";
+}
+
+/** Switching provider adopts its endpoint/model unless the preset has none (Custom). */
+function onTranslatorProviderChange() {
+  const preset = TRANSLATOR_PRESETS[TR_PROVIDER().value];
+  if (preset) {
+    if (preset.baseUrl) TR_BASEURL().value = preset.baseUrl;
+    if (preset.defaultModel) TR_MODEL().value = preset.defaultModel;
+  }
+  syncTranslatorFields();
+  clearTranslatorResult();
+}
+
+function readTranslatorForm() {
+  const provider = TR_PROVIDER().value;
+  // Chrome on-device does not use an endpoint, key or model: keep those out of the
+  // saved config instead of storing whatever the hidden fields still hold.
+  const onDevice = provider === "chrome";
+  return normalizeTranslatorConfig({
+    provider,
+    baseUrl: onDevice ? "" : TR_BASEURL().value,
+    apiKey: onDevice ? "" : TR_APIKEY().value,
+    model: onDevice ? "" : TR_MODEL().value,
+    myLanguage: TR_MYLANG().value
+  });
+}
+
+async function saveTranslatorConfig(runTest = false) {
+  const cfg = readTranslatorForm();
+
+  let origin = "";
+  if (cfg.provider !== "chrome") {
+    origin = getOriginPattern(cfg.baseUrl);
+    if (!origin) {
+      setTranslatorResult("Enter a valid http:// or https:// Base URL", "error");
+      return;
+    }
+    // Must run inside the click gesture, before any other await.
+    if (typeof chrome !== "undefined" && chrome.permissions &&
+        typeof chrome.permissions.request === "function") {
+      let granted = false;
+      try {
+        granted = await chrome.permissions.request({ origins: [origin] });
+      } catch {
+        granted = false;
+      }
+      if (!granted) {
+        setTranslatorResult(
+          `Browser permission for ${origin} was declined — grant it to enable translation`,
+          "error"
+        );
+        return;
+      }
+    }
+  }
+
+  el("tr-hint").textContent = "Saving…";
+  const saveRes = await sendBg({ type: "SAVE_SETTINGS", settings: { translator: cfg } });
+  if (!saveRes?.ok) {
+    el("tr-hint").textContent = "";
+    setTranslatorResult(`Could not save: ${saveRes?.error || "Unknown error"}`, "error");
+    return;
+  }
+  state.settings = saveRes.settings || { ...state.settings, translator: cfg };
+
+  if (!runTest) {
+    el("tr-hint").textContent = "Saved locally";
+    setTranslatorResult("Saved ✓");
+    return;
+  }
+
+  const btn = el("tr-save-test");
+  btn.disabled = true;
+  btn.textContent = "Testing…";
+  el("tr-hint").textContent = "";
+  setTranslatorResult("Testing connection…");
+
+  try {
+    if (cfg.provider === "chrome") {
+      const ChromeTranslator = typeof window !== "undefined" ? window.Translator : undefined;
+      if (!ChromeTranslator) {
+        setTranslatorResult(
+          "Chrome on-device Translator is not available in this browser — pick an API provider instead",
+          "error"
+        );
+        return;
+      }
+      const target = cfg.myLanguage === "es" ? "en" : cfg.myLanguage;
+      let availability = "unknown";
+      if (typeof ChromeTranslator.availability === "function") {
+        try {
+          availability = await ChromeTranslator.availability({
+            sourceLanguage: "es",
+            targetLanguage: target
+          });
+        } catch {
+          availability = "unavailable";
+        }
+      }
+      setTranslatorResult(`Chrome on-device Translator is available ✓ (${availability})`, "has-update");
+      return;
+    }
+
+    const res = await sendBg({ type: "TEST_TRANSLATOR", config: cfg });
+    if (res?.ok) {
+      const model = res.model || cfg.model;
+      setTranslatorResult(`Connected ✓ (${model}) — ${res.sample || ""}`, "has-update");
+    } else {
+      setTranslatorResult(`Test failed: ${res?.error || "Unknown error"}`, "error");
+    }
+  } catch (err) {
+    setTranslatorResult(`Test failed: ${err?.message || err}`, "error");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Save & Test";
+  }
+}
+
+TR_PROVIDER().addEventListener("change", onTranslatorProviderChange);
+el("tr-save").addEventListener("click", () => saveTranslatorConfig(false));
+el("tr-save-test").addEventListener("click", () => saveTranslatorConfig(true));
 
 async function persistSettingsFromModal() {
   const res = await sendBg({
@@ -2222,6 +2615,13 @@ function scheduleMapRender() {
 }
 
 chrome.runtime.onMessage.addListener((msg) => {
+  // The archive may still be empty because the service worker was cold on startup:
+  // never fold a live event into nothing — reload the full dataset first.
+  if (!initialLoadDone && (msg?.type === "CHAT_UPDATED" || msg?.type === "PAIRING_UPDATED")) {
+    loadData(true);
+    return;
+  }
+
   if (msg?.type === "PAIRING_UPDATED" && msg.pairing) {
     const idx = state.pairings.findIndex((p) => p.id === msg.pairing.id);
     if (idx !== -1) state.pairings[idx] = msg.pairing;

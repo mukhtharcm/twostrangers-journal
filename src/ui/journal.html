@@ -498,6 +498,43 @@
 
       <div class="setting-divider"></div>
 
+      <div class="setting-block">
+        <div class="setting-block-head">
+          <b>Live Translator</b>
+          <p>Translate foreign chats via Ollama Cloud, OpenAI-compatible APIs, or Chrome on-device AI. Stored locally only — API keys are never exported.</p>
+        </div>
+        <div class="tr-form">
+          <label class="tr-field">
+            <span>Provider</span>
+            <select id="tr-provider"></select>
+          </label>
+          <label class="tr-field" id="tr-baseurl-wrap">
+            <span>Base URL</span>
+            <input type="url" id="tr-baseurl" placeholder="https://ollama.com/v1" autocomplete="off" />
+          </label>
+          <label class="tr-field" id="tr-apikey-wrap">
+            <span>API Key</span>
+            <input type="password" id="tr-apikey" placeholder="API key" autocomplete="off" />
+          </label>
+          <label class="tr-field" id="tr-model-wrap">
+            <span>Model</span>
+            <input type="text" id="tr-model" placeholder="deepseek-v3.2" autocomplete="off" />
+          </label>
+          <label class="tr-field">
+            <span>Your language</span>
+            <select id="tr-mylang"></select>
+          </label>
+        </div>
+        <div class="tr-actions">
+          <button type="button" class="chip-btn tr-primary" id="tr-save-test">Save &amp; Test</button>
+          <button type="button" class="chip-btn" id="tr-save">Save</button>
+          <span class="tr-hint" id="tr-hint"></span>
+        </div>
+        <div class="update-result" id="tr-test-result" hidden></div>
+      </div>
+
+      <div class="setting-divider"></div>
+
       <div class="setting-row">
         <div>
           <b>Check for updates</b>
