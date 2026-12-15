@@ -38,7 +38,7 @@ Empty 0-message skips stay out of your readable Chat Journal, while every pairin
 - **Automatic WebSocket Capture (E2EE + GIF Ready):** Passively mirrors `twostrangers.xyz/ws` frames in the `MAIN` world (`document_start`) — including messages encrypted in-browser once mid-chat E2EE activates (without ever touching or storing keys), Klipy GIFs, reply quotes in both directions, emoji reactions, icebreaker questions, and all 6 built-in mini-games (Would You Rather, Mind Meld, Connect 4, Tic-Tac-Toe, Rock Paper Scissors, Memory), never losing messages past the site's 300-bubble DOM limit.
 - **Read Any Specific Chat & Highlight Quotes:** Filter by country, starred, noted, **✨ Highlights**, tag, or full-text search; star memorable lines inside any transcript to collect them in Highlights and jump right back to the exact bubble.
 - **Interactive Offline World Map & Share Card:** Explore every country you've met in the **Map** tab (100% offline SVG, shaded by Chats, Talk %, or Pairings), click any country or chip to open its chats, and export a shareable 1200×675 **Map PNG**.
-- **In-Page Companion HUD (Live Glance & Quick Openers):** Subtle Shadow DOM pill on `twostrangers.xyz` showing live recording status, message count, the stranger's **local time & `New!` / `Met N×` badge**, 1-click **Quick Openers (`⚡`)** that fill the chat box without auto-sending (customizable in Settings), **Star**, **Quick Note & Tags**, and Journal launch.
+- **In-Page Companion HUD (Live Glance, Quick Openers & Live Translator):** Subtle Shadow DOM pill on `twostrangers.xyz` showing live recording status, message count, the stranger's **local time & `New!` / `Met N×` badge** (click for all regional timezones), 1-click **Quick Openers (`⚡`)**, **Live Translator (`文A`)** with auto-detected country language, inline auto-translation under incoming bubbles, and **`Alt+T`** draft translation with 1-click Undo (supports **Ollama Cloud**, **Local Ollama**, **OpenAI**, **OpenRouter**, **Groq**, **Custom OpenAI-compatible**, and **Chrome On-Device AI**), plus **Star**, **Quick Note & Tags**, and Journal launch.
 - **Deeper Patterns & Skip Analytics:** Compare **Opener Win-Rate**, **By Region**, **Near You vs. Global**, **Who Broke the Ice**, **24-Hour** and **Day-of-Week** charts, plus country talk/skip ratios and a live pairings feed.
 - **Side Panel + Full-Page Tab:** Click the extension icon to open Chrome's native Side Panel right beside `twostrangers.xyz`, or click the expand button (`↗`) for the full 3-pane desktop view.
 - **Export, Backup, AI Summary & Opt-In Update Check:**
@@ -75,7 +75,7 @@ Because this is an unpacked extension, Chrome won’t auto-update it. To update 
 
 ## Privacy
 
-- **100% local:** All chats, notes, tags, highlights, openers, and pairing patterns stay inside your browser's local IndexedDB (`ts-country-journal-v1`). Nothing is ever sent to any external server. The only optional network request is if you explicitly press **Check now** in Settings (which makes a read-only GET to GitHub's public releases API).
+- **100% local by default:** All chats, notes, tags, highlights, openers, and pairing patterns stay inside your browser's local IndexedDB (`ts-country-journal-v1`). Nothing is ever sent to any external server unless you explicitly press **Check now** in Settings (read-only GitHub releases check) or explicitly configure & trigger **Live Translator** (your API key stays local-only, is never exported in JSON backups, and is never exposed to `twostrangers.xyz` content scripts; optional host permission is requested only for the specific API host you choose).
 - Please keep exported logs strictly personal and private — `twostrangers.xyz` is built for anonymous conversations.
 
 ## Project Structure
@@ -88,6 +88,7 @@ Because this is an unpacked extension, Chrome won’t auto-update it. To update 
 - `src/shared/db.js` — IndexedDB schema (`chats`, `countryNotes`, `pairings`, `meta`) & import/export helpers
 - `src/shared/countries.js` — ISO-2 country names, flag emojis, and region grouping
 - `src/shared/country-meta.js` — Offline primary IANA timezones, capitals, and HUD glance formatting
+- `src/shared/translator.js` — BYO OpenAI-compatible / Ollama Cloud + Chrome On-Device translation engine and country-to-language map
 - `src/shared/analytics.js` — Pure analytics helpers (opener win-rate, regions, Near vs. Global, day-of-week, first-mover, highlights)
 - `src/shared/world-paths.js` — Offline equirectangular world silhouettes and country centroids
 - `src/shared/exporter.js` — Markdown (with Highlighted Quotes), JSON, CSV, and Copy-for-AI formatters
