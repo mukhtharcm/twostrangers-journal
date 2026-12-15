@@ -85,6 +85,72 @@
   let draftTranslating = false;
   const translatedNodes = new WeakSet();
   const onDeviceTranslators = new Map();
+  const pendingOutgoingOriginals = new Map();
+  let lastTranslatedPair = null;
+  const OUTGOING_ECHO_KEY = "__tsJournalOutgoingEcho_v1";
+
+  function loadOutgoingEchoCache() {
+    try {
+      const obj = JSON.parse(sessionStorage.getItem(OUTGOING_ECHO_KEY) || "{}");
+      return obj && typeof obj === "object" ? obj : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function rememberOutgoingOriginal(translated, original) {
+    const trKey = String(translated || "").trim();
+    const origText = String(original || "").trim();
+    if (!trKey || !origText || trKey.toLowerCase() === origText.toLowerCase()) return;
+    pendingOutgoingOriginals.set(trKey, { original: origText, ts: Date.now() });
+    if (pendingOutgoingOriginals.size > 30) {
+      const oldest = pendingOutgoingOriginals.keys().next().value;
+      if (oldest !== undefined) pendingOutgoingOriginals.delete(oldest);
+    }
+    lastTranslatedPair = { translated: trKey, original: origText, ts: Date.now() };
+    if (ctx.activePairId) {
+      try {
+        const cache = loadOutgoingEchoCache();
+        cache[`${ctx.activePairId}:${trKey}`] = origText;
+        const keys = Object.keys(cache);
+        if (keys.length > 120) {
+          for (const k of keys.slice(0, keys.length - 120)) delete cache[k];
+        }
+        sessionStorage.setItem(OUTGOING_ECHO_KEY, JSON.stringify(cache));
+      } catch {}
+    }
+  }
+
+  function echoOutgoingOriginal(node) {
+    if (!alive || !node || node.nodeType !== 1 || !node.classList?.contains("msg")) return;
+    if (!node.classList.contains("me") || node.classList.contains("gif")) return;
+    if (node.querySelector(":scope > .ts-tr-line")) return;
+
+    const parsed = extractMsgFromDomNode(node);
+    const sent = String(parsed?.x || "").trim();
+    if (!sent) return;
+
+    let original = pendingOutgoingOriginals.get(sent)?.original || "";
+    if (!original && ctx.activePairId) {
+      const cache = loadOutgoingEchoCache();
+      original = cache[`${ctx.activePairId}:${sent}`] || "";
+    }
+    if (
+      !original &&
+      lastTranslatedPair &&
+      Date.now() - lastTranslatedPair.ts < 120000 &&
+      sent.length >= 2 &&
+      (sent.includes(lastTranslatedPair.translated.slice(0, 6)) ||
+        lastTranslatedPair.translated.includes(sent.slice(0, 6)))
+    ) {
+      original = lastTranslatedPair.original;
+      lastTranslatedPair = null;
+    }
+
+    if (original && original.trim().toLowerCase() !== sent.toLowerCase()) {
+      appendTranslatedLine(node, original.trim());
+    }
+  }
   let saveDebounce = null;
   let pendingMetaFlush = null;
   let eventQueue = Promise.resolve();
@@ -229,6 +295,7 @@
     if (!log) return;
     for (const node of log.querySelectorAll(":scope > .msg[data-id]")) {
       captureDomNode(node, true);
+      if (node.classList.contains("me")) echoOutgoingOriginal(node);
     }
   }
 
@@ -242,7 +309,8 @@
         for (const node of m.addedNodes) {
           if (node.nodeType === 1 && node.classList?.contains("msg")) {
             captureDomNode(node, false);
-            translateIncomingNode(node);
+            if (node.classList.contains("me")) echoOutgoingOriginal(node);
+            else translateIncomingNode(node);
           }
         }
       }
@@ -1423,6 +1491,7 @@
         if (!alive) return;
         if (res?.ok && res.translated) {
           lastOriginalDraft = original;
+          rememberOutgoingOriginal(res.translated, original);
           box.value = res.translated;
           box.dispatchEvent(new Event("input", { bubbles: true }));
           box.focus();
@@ -1450,6 +1519,7 @@
     if (!box || lastOriginalDraft === null) return;
     box.value = lastOriginalDraft;
     lastOriginalDraft = null;
+    lastTranslatedPair = null;
     box.dispatchEvent(new Event("input", { bubbles: true }));
     box.focus();
     try {
