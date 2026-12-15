@@ -47,6 +47,9 @@
     settings: { enabled: true, saveMode: "any", showHud: true, openers: [] }
   };
 
+  const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
+  const TR_SHORTCUT_LABEL = IS_MAC ? "⌥T" : "Alt+T";
+
   // Fallback openers so the popover still works before settings load / on old installs.
   const FALLBACK_OPENERS = [
     "Hi!\n\nwhat's the craziest thing you've done?",
@@ -921,7 +924,7 @@
             <span class="glance-badge" id="glance-badge" hidden></span>
           </span>
           <span class="sep"></span>
-          <button class="btn" id="tr-btn" title="Live translate (Alt+T for draft)" disabled>
+          <button class="btn" id="tr-btn" title="Live translate (${TR_SHORTCUT_LABEL} for draft)" disabled>
             <svg viewBox="0 0 24 24"><path d="M4 5h9M8.5 5v1.6c0 3.4-2 6.4-4.5 8M6 8.4c.9 2.6 2.8 4.7 5 5.6"/><path d="M12.5 20l4-10 4 10M13.9 16.6h5.2"/></svg>
           </button>
           <button class="btn" id="openers-btn" title="Quick openers" disabled>
@@ -976,7 +979,7 @@
             <span>Auto-translate incoming messages</span>
           </label>
           <div class="tr-actions">
-            <button type="button" class="tr-action-btn" id="tr-draft-btn">Translate my draft (Alt+T)</button>
+            <button type="button" class="tr-action-btn" id="tr-draft-btn">Translate my draft (${TR_SHORTCUT_LABEL})</button>
             <button type="button" class="link-btn" id="tr-undo-btn" hidden>Undo</button>
           </div>
           <div class="pop-sub" id="tr-status"></div>
@@ -1437,7 +1440,7 @@
         draftTranslating = false;
         if (els?.trDraftBtn) {
           els.trDraftBtn.disabled = !hudState.chatId;
-          els.trDraftBtn.textContent = "Translate my draft (Alt+T)";
+          els.trDraftBtn.textContent = `Translate my draft (${TR_SHORTCUT_LABEL})`;
         }
       });
   }
@@ -1490,11 +1493,12 @@
     els.trDraftBtn.disabled = draftTranslating || !hudState.chatId;
   }
 
-  // Alt+T in the chat composer translates the draft in place (never sends it).
+  // Option+T (macOS) / Alt+T (Win/Linux) in the chat composer translates the draft in place (never sends it).
   function onTranslateHotkey(e) {
     if (!alive || !e || !e.altKey) return;
     if (e.ctrlKey || e.metaKey) return;
-    if (String(e.key || "").toLowerCase() !== "t") return;
+    // On macOS, Option+T produces e.key === "†" while e.code is always "KeyT".
+    if (e.code !== "KeyT" && String(e.key || "").toLowerCase() !== "t") return;
     if (!hudState.chatId) return;
     if (document.activeElement?.id !== "text") return;
     e.preventDefault();
