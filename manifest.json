@@ -17,6 +17,11 @@
   "host_permissions": [
     "https://twostrangers.xyz/*"
   ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
   "action": {
     "default_title": "Open Country Journal",
     "default_icon": {

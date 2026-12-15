@@ -4,6 +4,8 @@
 const DB_NAME = "ts-country-journal-v1";
 const DB_VERSION = 2;
 
+import { DEFAULT_TRANSLATOR_SETTINGS, normalizeTranslatorConfig } from "./translator.js";
+
 export const DEFAULT_OPENERS = [
   "Hi!\n\nwhat's the craziest thing you've done?",
   "Hey! What's a local dish everyone in your country loves?",
@@ -17,6 +19,8 @@ export const DEFAULT_SETTINGS = {
   showHud: true,
   // 1-click icebreakers rendered in the floating HUD "Quick openers" popover
   openers: [...DEFAULT_OPENERS],
+  // Live Chat Translator config (never sent to content scripts without sanitizing)
+  translator: { ...DEFAULT_TRANSLATOR_SETTINGS },
   // Timestamp of the last local JSON backup (Settings shows "Last backup: …")
   lastBackupAt: null
 };
@@ -96,12 +100,20 @@ export async function getSettings() {
   const db = await openDB();
   const tx = db.transaction("meta", "readonly");
   const row = await reqPromise(tx.objectStore("meta").get("settings"));
-  return { ...DEFAULT_SETTINGS, ...(row?.value || {}) };
+  const merged = { ...DEFAULT_SETTINGS, ...(row?.value || {}) };
+  // Old installs have no translator key at all — always hand back a clean, total config.
+  return { ...merged, translator: normalizeTranslatorConfig(merged.translator) };
 }
 
 export async function saveSettings(partial) {
   const current = await getSettings();
   const next = { ...current, ...partial };
+  // A translator patch is a partial patch: merge onto the stored config, then normalize.
+  if (partial?.translator) {
+    next.translator = normalizeTranslatorConfig({ ...current.translator, ...partial.translator });
+  } else {
+    next.translator = normalizeTranslatorConfig(current.translator);
+  }
   const db = await openDB();
   const tx = db.transaction("meta", "readwrite");
   tx.objectStore("meta").put({ key: "settings", value: next });

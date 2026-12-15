@@ -1,9 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 import { toggleMessageHighlight } from "../src/background/protocol.js";
 import { chatToPairing, DEFAULT_SETTINGS, DEFAULT_OPENERS } from "../src/shared/db.js";
-import { chatToMarkdown } from "../src/shared/exporter.js";
+import { chatToMarkdown, chatsToJson } from "../src/shared/exporter.js";
+import { DEFAULT_TRANSLATOR_SETTINGS } from "../src/shared/translator.js";
+
+const MANIFEST_PATH = fileURLToPath(new URL("../manifest.json", import.meta.url));
 
 const T0 = Date.UTC(2026, 0, 5, 12, 0, 0);
 
@@ -59,6 +64,64 @@ test("DEFAULT_SETTINGS keeps the existing v1 keys untouched", () => {
   assert.equal(DEFAULT_SETTINGS.enabled, true);
   assert.equal(DEFAULT_SETTINGS.saveMode, "any");
   assert.equal(DEFAULT_SETTINGS.showHud, true);
+});
+
+// ---------------------------------------------------- translator settings (Wave 2A)
+
+test("DEFAULT_SETTINGS.translator ships clean Ollama Cloud defaults", () => {
+  const tr = DEFAULT_SETTINGS.translator;
+  assert.ok(tr && typeof tr === "object", "translator must be an object");
+  assert.equal(tr.provider, "ollama_cloud");
+  assert.equal(tr.baseUrl, "https://ollama.com/v1");
+  assert.equal(tr.apiKey, "");
+  assert.equal(tr.myLanguage, "en");
+});
+
+test("DEFAULT_SETTINGS.translator is a private copy of DEFAULT_TRANSLATOR_SETTINGS", () => {
+  assert.deepEqual(DEFAULT_SETTINGS.translator, DEFAULT_TRANSLATOR_SETTINGS);
+  assert.notEqual(
+    DEFAULT_SETTINGS.translator,
+    DEFAULT_TRANSLATOR_SETTINGS,
+    "must not share the object"
+  );
+});
+
+// ------------------------------------------------------------------- backups
+
+test("chatsToJson backup never carries settings or translator API keys", () => {
+  const json = chatsToJson([makeChat()], {}, []);
+  const parsed = JSON.parse(json);
+
+  assert.deepEqual(Object.keys(parsed).sort(), [
+    "app",
+    "chatCount",
+    "chats",
+    "countryNotes",
+    "exportedAt",
+    "pairingCount",
+    "pairings",
+    "schemaVersion"
+  ]);
+  assert.equal("settings" in parsed, false, "settings must never be exported");
+  assert.equal("translator" in parsed, false, "translator config must never be exported");
+  assert.equal(/apiKey|"api_key"|sk-|Bearer/i.test(json), false, "no API key material");
+});
+
+// ------------------------------------------------------------------ manifest
+
+test("manifest.json is valid JSON and requests optional host permissions", () => {
+  const manifest = JSON.parse(readFileSync(MANIFEST_PATH, "utf8"));
+  assert.equal(manifest.manifest_version, 3);
+  assert.deepEqual(manifest.optional_host_permissions, [
+    "https://*/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ]);
+  assert.deepEqual(manifest.host_permissions, ["https://twostrangers.xyz/*"]);
+  assert.ok(
+    manifest.permissions.includes("storage"),
+    "storage permission stays (settings live in IndexedDB)"
+  );
 });
 
 // ------------------------------------------------- toggleMessageHighlight

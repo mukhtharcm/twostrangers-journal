@@ -54,9 +54,34 @@
     "What's something about daily life where you live that surprises outsiders?"
   ];
 
+  // Fallback language table (used only when the background has not sent `languages`).
+  const FALLBACK_LANGUAGES = [
+    { code: "zh", name: "Chinese" },
+    { code: "es", name: "Spanish" },
+    { code: "pt", name: "Portuguese" },
+    { code: "ja", name: "Japanese" },
+    { code: "ko", name: "Korean" },
+    { code: "ar", name: "Arabic" },
+    { code: "tr", name: "Turkish" },
+    { code: "fr", name: "French" },
+    { code: "de", name: "German" },
+    { code: "ru", name: "Russian" },
+    { code: "hi", name: "Hindi" },
+    { code: "id", name: "Indonesian" },
+    { code: "en", name: "English" }
+  ];
+
   let popoverOpen = false;
   let openersOpen = false;
   let glanceOpen = false;
+  // Live Chat Translator state
+  let translateOpen = false;
+  let autoTranslate = false;
+  let selectedPeerLang = "en";
+  let lastOriginalDraft = null;
+  let draftTranslating = false;
+  const translatedNodes = new WeakSet();
+  const onDeviceTranslators = new Map();
   let saveDebounce = null;
   let pendingMetaFlush = null;
   let eventQueue = Promise.resolve();
@@ -105,17 +130,7 @@
       }
     }
 
-    let bubbleDiv = null;
-    for (const child of node.children) {
-      if (
-        child.tagName === "DIV" &&
-        !child.classList.contains("tools") &&
-        !child.classList.contains("reacts")
-      ) {
-        bubbleDiv = child;
-        break;
-      }
-    }
+    const bubbleDiv = bubbleElementOf(node);
     if (!bubbleDiv) return null;
 
     let x = "";
@@ -130,12 +145,36 @@
         x = alt && alt !== "GIF" ? alt : "";
       }
     } else {
-      x = String(bubbleDiv.textContent || "");
+      // Our injected `.ts-tr-line` translation lives as a sibling of the bubble, but strip
+      // it defensively here too so a translation can never leak into the logged transcript.
+      let text = "";
+      for (const child of bubbleDiv.childNodes) {
+        if (child.nodeType === 1 && child.classList?.contains("ts-tr-line")) continue;
+        text += child.textContent ?? "";
+      }
+      x = String(text);
       if (x === "This message can't be read on this page.") return null;
     }
 
     if (!x && !f) return null;
     return { msgId, dir, n, x, r, f };
+  }
+
+  // The chat bubble element of a `.msg` row (never our injected translation line).
+  function bubbleElementOf(node) {
+    if (!node) return null;
+    for (const child of node.children) {
+      if (child.tagName !== "DIV") continue;
+      if (
+        child.classList.contains("tools") ||
+        child.classList.contains("reacts") ||
+        child.classList.contains("ts-tr-line")
+      ) {
+        continue;
+      }
+      return child;
+    }
+    return null;
   }
 
   function captureDomNode(node, immediate = false) {
@@ -200,6 +239,7 @@
         for (const node of m.addedNodes) {
           if (node.nodeType === 1 && node.classList?.contains("msg")) {
             captureDomNode(node, false);
+            translateIncomingNode(node);
           }
         }
       }
@@ -411,6 +451,9 @@
       popoverOpen = false;
       openersOpen = false;
       glanceOpen = false;
+      translateOpen = false;
+      autoTranslate = false;
+      lastOriginalDraft = null;
     } else if (dir === "out" && (payload.t === "next" || payload.t === "report")) {
       flushPendingMeta();
       if (typeof payload.near === "boolean") ctx.nearMode = payload.near;
@@ -423,6 +466,9 @@
       popoverOpen = false;
       openersOpen = false;
       glanceOpen = false;
+      translateOpen = false;
+      autoTranslate = false;
+      lastOriginalDraft = null;
       dispatchWsEvent({ dir, ts, payload }, snapCtx);
       return;
     } else if (payload.t === "m" && Number.isFinite(Number(payload.n)) && (payload.x || payload.f)) {
@@ -470,6 +516,7 @@
     logObserver = null;
     window.removeEventListener("message", onWindowMessage);
     window.removeEventListener("pagehide", flushPendingMeta);
+    document.removeEventListener("keydown", onTranslateHotkey, true);
     try { headerMq?.removeEventListener?.("change", onHeaderResize); } catch {}
     try { chrome.runtime.onMessage.removeListener(onRuntimeMessage); } catch {}
     if (hostEl) {
@@ -485,6 +532,13 @@
   function applyHudState(next) {
     const chatChanged = next.chatId !== hudState.chatId;
     hudState = { ...hudState, ...next };
+    if (chatChanged) {
+      translateOpen = false;
+      // Never carry an auto-translate session into the next stranger's chat.
+      autoTranslate = false;
+      lastOriginalDraft = null;
+      selectedPeerLang = hudState.glance?.lang?.code || "en";
+    }
     renderOpeners();
     renderHud(chatChanged);
   }
@@ -655,6 +709,62 @@
         .pop[hidden] { display: none !important; }
         .pop.openers { width: 320px; }
         .pop.glance { width: 300px; }
+        .pop.translate { width: 300px; }
+        .tr-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          font: 500 12px/1.2 system-ui, -apple-system, sans-serif;
+          color: var(--ink);
+        }
+        .tr-row select {
+          flex: 1 1 auto;
+          min-width: 0;
+          max-width: 62%;
+          border: 1px solid var(--line);
+          border-radius: 9px;
+          background: var(--card);
+          color: var(--ink);
+          font: 500 12px/1.3 system-ui, -apple-system, sans-serif;
+          padding: 5px 7px;
+          outline: none;
+        }
+        .tr-row select:focus { border-color: var(--accent); }
+        .tr-check {
+          display: flex;
+          align-items: flex-start;
+          gap: 7px;
+          font: 500 12px/1.35 system-ui, -apple-system, sans-serif;
+          color: var(--ink);
+          cursor: pointer;
+        }
+        .tr-check input {
+          width: auto;
+          margin: 1px 0 0;
+          padding: 0;
+          accent-color: var(--accent);
+        }
+        .tr-actions {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          flex-wrap: wrap;
+        }
+        .tr-action-btn {
+          border: 1px solid var(--line);
+          background: transparent;
+          color: var(--ink);
+          border-radius: 10px;
+          padding: 7px 10px;
+          font: 600 12px/1.2 system-ui, -apple-system, sans-serif;
+          cursor: pointer;
+        }
+        .tr-action-btn:hover:not(:disabled) {
+          border-color: var(--accent);
+          background: color-mix(in srgb, var(--accent) 8%, transparent);
+        }
+        .tr-action-btn:disabled { opacity: 0.5; cursor: default; }
         .tz-list {
           display: flex;
           flex-direction: column;
@@ -811,6 +921,9 @@
             <span class="glance-badge" id="glance-badge" hidden></span>
           </span>
           <span class="sep"></span>
+          <button class="btn" id="tr-btn" title="Live translate (Alt+T for draft)" disabled>
+            <svg viewBox="0 0 24 24"><path d="M4 5h9M8.5 5v1.6c0 3.4-2 6.4-4.5 8M6 8.4c.9 2.6 2.8 4.7 5 5.6"/><path d="M12.5 20l4-10 4 10M13.9 16.6h5.2"/></svg>
+          </button>
           <button class="btn" id="openers-btn" title="Quick openers" disabled>
             <svg viewBox="0 0 24 24"><path d="M13 2 4.4 13.6H11l-1 8.4L19.6 10H13z"/></svg>
           </button>
@@ -849,6 +962,29 @@
           </div>
         </div>
 
+        <div class="pop translate" id="tr-pop" hidden>
+          <div class="pop-head">
+            <span>Live translate</span>
+            <span class="pop-sub" id="tr-provider-badge"></span>
+          </div>
+          <label class="tr-row">
+            <span>Their language</span>
+            <select id="tr-lang"></select>
+          </label>
+          <label class="tr-check">
+            <input type="checkbox" id="tr-auto" />
+            <span>Auto-translate incoming messages</span>
+          </label>
+          <div class="tr-actions">
+            <button type="button" class="tr-action-btn" id="tr-draft-btn">Translate my draft (Alt+T)</button>
+            <button type="button" class="link-btn" id="tr-undo-btn" hidden>Undo</button>
+          </div>
+          <div class="pop-sub" id="tr-status"></div>
+          <div class="pop-foot">
+            <button type="button" class="link-btn" id="tr-settings-btn">Translator settings ↗</button>
+          </div>
+        </div>
+
         <div class="pop" id="pop" hidden>
           <div class="pop-head">
             <span id="pop-country">Current chat</span>
@@ -884,6 +1020,15 @@
       openersPop: shadow.getElementById("openers-pop"),
       openersList: shadow.getElementById("openers-list"),
       openersEditBtn: shadow.getElementById("openers-edit-btn"),
+      trBtn: shadow.getElementById("tr-btn"),
+      trPop: shadow.getElementById("tr-pop"),
+      trProviderBadge: shadow.getElementById("tr-provider-badge"),
+      trLang: shadow.getElementById("tr-lang"),
+      trAuto: shadow.getElementById("tr-auto"),
+      trDraftBtn: shadow.getElementById("tr-draft-btn"),
+      trUndoBtn: shadow.getElementById("tr-undo-btn"),
+      trStatus: shadow.getElementById("tr-status"),
+      trSettingsBtn: shadow.getElementById("tr-settings-btn"),
       starBtn: shadow.getElementById("star-btn"),
       noteBtn: shadow.getElementById("note-btn"),
       openBtn: shadow.getElementById("open-btn"),
@@ -910,6 +1055,7 @@
       if (openersOpen) {
         popoverOpen = false;
         glanceOpen = false;
+        translateOpen = false;
       }
       renderOpeners();
       renderHud(false);
@@ -925,6 +1071,7 @@
       if (popoverOpen) {
         openersOpen = false;
         glanceOpen = false;
+        translateOpen = false;
       }
       renderHud(false);
       if (popoverOpen) els.notesInput.focus();
@@ -948,6 +1095,7 @@
       if (glanceOpen) {
         popoverOpen = false;
         openersOpen = false;
+        translateOpen = false;
         renderGlancePopover();
       }
       renderHud(false);
@@ -955,6 +1103,44 @@
 
     els.openTabBtn.addEventListener("click", () => {
       sendBg({ type: "OPEN_JOURNAL", mode: "tab" });
+    });
+
+    // ---- Live translate popover
+    els.trBtn.addEventListener("click", () => {
+      if (!hudState.chatId) return;
+      translateOpen = !translateOpen;
+      if (translateOpen) {
+        popoverOpen = false;
+        openersOpen = false;
+        glanceOpen = false;
+        renderTranslatePopover();
+      }
+      renderHud(false);
+    });
+
+    els.trLang.addEventListener("change", () => {
+      const code = els.trLang.value;
+      selectedPeerLang = code || "en";
+      renderHud(false);
+    });
+
+    els.trAuto.addEventListener("change", () => {
+      autoTranslate = Boolean(els.trAuto.checked);
+      renderHud(false);
+      if (!autoTranslate) {
+        setTranslateStatus("");
+        return;
+      }
+      // Catch the messages already on screen when the toggle was switched on.
+      const log = document.getElementById("log");
+      const nodes = log ? Array.from(log.querySelectorAll(":scope > .msg:not(.me)")) : [];
+      for (const node of nodes.slice(-12)) translateIncomingNode(node);
+    });
+
+    els.trDraftBtn.addEventListener("click", translateDraft);
+    els.trUndoBtn.addEventListener("click", undoDraft);
+    els.trSettingsBtn.addEventListener("click", () => {
+      sendBg({ type: "OPEN_JOURNAL", mode: "sidepanel" });
     });
 
     const scheduleMetaSave = () => {
@@ -997,6 +1183,9 @@
     els.pop.addEventListener("keydown", (e) => e.stopPropagation());
     els.openersPop.addEventListener("keydown", (e) => e.stopPropagation());
     els.glancePop.addEventListener("keydown", (e) => e.stopPropagation());
+    els.trPop.addEventListener("keydown", (e) => e.stopPropagation());
+
+    document.addEventListener("keydown", onTranslateHotkey, true);
 
     if (!headerMq) {
       try {
@@ -1048,6 +1237,268 @@
       });
       els.openersList.appendChild(btn);
     });
+  }
+
+  // ------------------------------------------------------------------ translate
+
+  function translatorSettings() {
+    return hudState.settings?.translator || {};
+  }
+
+  function myLanguageCode() {
+    return translatorSettings().myLanguage || "en";
+  }
+
+  function peerLanguage() {
+    return selectedPeerLang || "en";
+  }
+
+  function languageList() {
+    const list = Array.isArray(hudState.languages) ? hudState.languages : null;
+    if (list && list.length) {
+      const clean = list
+        .filter((l) => l && typeof l.code === "string")
+        .map((l) => ({ code: l.code, name: l.name || l.code }));
+      if (clean.length) return clean;
+    }
+    return FALLBACK_LANGUAGES;
+  }
+
+  function setTranslateStatus(text) {
+    if (!els?.trStatus) return;
+    els.trStatus.textContent = text || "";
+  }
+
+  // One-time stylesheet for the inline translation line inside #log bubbles.
+  function ensureInlineStyle() {
+    if (document.getElementById("ts-tr-inline-style")) return;
+    const style = document.createElement("style");
+    style.id = "ts-tr-inline-style";
+    style.textContent = [
+      ".ts-tr-line { font-size: 12.5px; line-height: 1.35; opacity: 0.78;",
+      "margin-top: 3px; padding: 2px 6px; border-left: 2px solid #e5262b;",
+      "color: inherit; max-width: 100%; overflow-wrap: anywhere;",
+      "white-space: pre-wrap; }"
+    ].join(" ");
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  /** { sender: "me" | "them", text } for the last few messages, used as pronoun context. */
+  function getRecentContext(limit = 4) {
+    const log = document.getElementById("log");
+    if (!log) return [];
+    const max = Math.max(1, Number(limit) || 4);
+    const nodes = Array.from(log.querySelectorAll(":scope > .msg[data-id]")).slice(-max);
+    const out = [];
+    for (const node of nodes) {
+      const parsed = extractMsgFromDomNode(node);
+      if (!parsed) continue;
+      const text = String(parsed.x || "").trim();
+      if (!text) continue;
+      out.push({ sender: parsed.msgId < 0 ? "me" : "them", text });
+    }
+    return out;
+  }
+
+  // Chrome on-device Translator: cache the create() promise per language pair.
+  function getOnDeviceTranslator(src, target) {
+    const api = window.Translator;
+    if (typeof api === "undefined" || typeof api.create !== "function") return null;
+    const key = `${src}->${target}`;
+    let cached = onDeviceTranslators.get(key);
+    if (!cached) {
+      try {
+        cached = Promise.resolve(api.create({ sourceLanguage: src, targetLanguage: target }));
+      } catch {
+        return null;
+      }
+      cached.catch?.(() => onDeviceTranslators.delete(key));
+      onDeviceTranslators.set(key, cached);
+    }
+    return cached;
+  }
+
+  async function requestTranslation(text, targetLang, sourceLang = "auto", context = []) {
+    const provider = translatorSettings().provider;
+    if (provider === "chrome") {
+      const target = targetLang || "en";
+      const src = sourceLang && sourceLang !== "auto" ? sourceLang : peerLanguage();
+      if (src === target) return { ok: true, translated: text, skipped: true };
+      const pending = getOnDeviceTranslator(src, target);
+      if (!pending) return { ok: false, error: "Chrome on-device Translator unavailable for this pair" };
+      try {
+        const translator = await pending;
+        if (!translator || typeof translator.translate !== "function") {
+          return { ok: false, error: "Chrome on-device Translator unavailable for this pair" };
+        }
+        const translated = await translator.translate(String(text ?? ""));
+        return { ok: true, translated: String(translated ?? "") };
+      } catch (err) {
+        onDeviceTranslators.delete(`${src}->${target}`);
+        return { ok: false, error: err?.message || String(err) };
+      }
+    }
+
+    const res = await sendBg({
+      type: "TRANSLATE_TEXT",
+      text,
+      targetLang,
+      sourceLang,
+      context: Array.isArray(context) ? context : []
+    });
+    return res || { ok: false, error: "Extension connection lost — reload the page" };
+  }
+
+  function appendTranslatedLine(node, text) {
+    if (!alive || !node) return;
+    if (node.querySelector(":scope > .ts-tr-line")) return;
+    ensureInlineStyle();
+    const line = document.createElement("div");
+    line.className = "ts-tr-line";
+    line.setAttribute("dir", "auto");
+    line.textContent = String(text || "");
+    const bubble = bubbleElementOf(node);
+    if (bubble && bubble.parentNode === node && bubble.nextSibling) {
+      node.insertBefore(line, bubble.nextSibling);
+    } else {
+      node.appendChild(line);
+    }
+  }
+
+  function translateIncomingNode(node) {
+    if (!autoTranslate) return;
+    if (!node || node.nodeType !== 1 || !node.classList?.contains("msg")) return;
+    if (node.classList.contains("me") || node.classList.contains("gif")) return;
+    if (translatedNodes.has(node)) return;
+
+    const parsed = extractMsgFromDomNode(node);
+    if (!parsed) return;
+    const original = String(parsed.x || "").trim();
+    if (!original) return;
+
+    translatedNodes.add(node);
+    requestTranslation(parsed.x, myLanguageCode(), peerLanguage() || "auto", getRecentContext(4))
+      .then((res) => {
+        if (!alive) return;
+        if (res?.ok && !res.skipped && res.translated) {
+          if (String(res.translated).trim().toLowerCase() !== original.toLowerCase()) {
+            appendTranslatedLine(node, res.translated);
+          }
+        } else if (!res?.ok) {
+          translatedNodes.delete(node);
+          setTranslateStatus(res?.error || "Translation failed");
+        }
+      })
+      .catch((err) => {
+        translatedNodes.delete(node);
+        setTranslateStatus(err?.message || "Translation failed");
+      });
+  }
+
+  function translateDraft() {
+    const box = document.getElementById("text");
+    if (!box || !String(box.value || "").trim()) {
+      setTranslateStatus("Type a message in the chat box first");
+      return;
+    }
+    if (!translatorSettings().configured) {
+      setTranslateStatus("Configure an API in Journal Settings first");
+      return;
+    }
+    if (draftTranslating) return;
+
+    const original = box.value;
+    draftTranslating = true;
+    if (els?.trDraftBtn) {
+      els.trDraftBtn.disabled = true;
+      els.trDraftBtn.textContent = "Translating…";
+    }
+    setTranslateStatus("Translating…");
+
+    requestTranslation(original, peerLanguage(), myLanguageCode(), getRecentContext(4))
+      .then((res) => {
+        if (!alive) return;
+        if (res?.ok && res.translated) {
+          lastOriginalDraft = original;
+          box.value = res.translated;
+          box.dispatchEvent(new Event("input", { bubbles: true }));
+          box.focus();
+          try {
+            box.setSelectionRange(box.value.length, box.value.length);
+          } catch {}
+          if (els?.trUndoBtn) els.trUndoBtn.hidden = false;
+          setTranslateStatus("Translated ✓ — press Enter to send");
+        } else {
+          setTranslateStatus(res?.error || "Translation failed");
+        }
+      })
+      .catch((err) => setTranslateStatus(err?.message || "Translation failed"))
+      .finally(() => {
+        draftTranslating = false;
+        if (els?.trDraftBtn) {
+          els.trDraftBtn.disabled = !hudState.chatId;
+          els.trDraftBtn.textContent = "Translate my draft (Alt+T)";
+        }
+      });
+  }
+
+  function undoDraft() {
+    const box = document.getElementById("text");
+    if (!box || lastOriginalDraft === null) return;
+    box.value = lastOriginalDraft;
+    lastOriginalDraft = null;
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    box.focus();
+    try {
+      box.setSelectionRange(box.value.length, box.value.length);
+    } catch {}
+    if (els?.trUndoBtn) els.trUndoBtn.hidden = true;
+    setTranslateStatus("Reverted ✓");
+  }
+
+  function renderTranslatePopover() {
+    if (!els) return;
+    const tr = translatorSettings();
+    const provider = tr.provider || "ollama_cloud";
+    let badge = "Not configured";
+    if (provider === "chrome") {
+      badge = "Chrome AI";
+    } else if (tr.configured) {
+      badge = `${tr.providerLabel || provider}${tr.model ? ` · ${tr.model}` : ""}`;
+    } else if (tr.providerLabel) {
+      badge = `${tr.providerLabel} · not configured`;
+    }
+    els.trProviderBadge.textContent = badge;
+
+    const list = languageList();
+    const signature = list.map((l) => l.code).join(",");
+    if (els.trLang.dataset.sig !== signature) {
+      els.trLang.textContent = "";
+      for (const lang of list) {
+        const opt = document.createElement("option");
+        opt.value = lang.code;
+        opt.textContent = lang.name;
+        els.trLang.appendChild(opt);
+      }
+      els.trLang.dataset.sig = signature;
+    }
+    const available = new Set(list.map((l) => l.code));
+    if (!available.has(selectedPeerLang)) selectedPeerLang = "en";
+    els.trLang.value = selectedPeerLang;
+
+    els.trAuto.checked = autoTranslate;
+    els.trDraftBtn.disabled = draftTranslating || !hudState.chatId;
+  }
+
+  // Alt+T in the chat composer translates the draft in place (never sends it).
+  function onTranslateHotkey(e) {
+    if (!alive || !e || !e.altKey) return;
+    if (e.ctrlKey || e.metaKey) return;
+    if (String(e.key || "").toLowerCase() !== "t") return;
+    if (!hudState.chatId) return;
+    if (document.activeElement?.id !== "text") return;
+    e.preventDefault();
+    translateDraft();
   }
 
   function renderTagChips() {
@@ -1147,6 +1598,7 @@
     els.starBtn.disabled = !hasChat;
     els.noteBtn.disabled = !hasChat;
     els.openersBtn.disabled = !hasChat;
+    els.trBtn.disabled = !hasChat;
     els.starBtn.classList.toggle("starred", Boolean(hudState.starred));
     els.noteBtn.classList.toggle("active", popoverOpen || Boolean(hudState.notes?.trim()));
     els.openersBtn.classList.toggle("active", openersOpen);
@@ -1203,11 +1655,16 @@
       popoverOpen = false;
       openersOpen = false;
       glanceOpen = false;
+      translateOpen = false;
+      autoTranslate = false;
     }
     if (glanceOpen && canShowGlance) renderGlancePopover();
     els.pop.hidden = !popoverOpen;
     els.openersPop.hidden = !openersOpen;
     els.glancePop.hidden = !(glanceOpen && canShowGlance);
+    els.trBtn.classList.toggle("active", translateOpen || autoTranslate);
+    els.trPop.hidden = !(translateOpen && hasChat);
+    if (translateOpen && hasChat) renderTranslatePopover();
 
     if (hasChat) {
       els.popCountry.textContent = `${flagEmoji(hudState.country)} ${safeCountryName(hudState.country)}`;

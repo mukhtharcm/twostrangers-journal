@@ -23,6 +23,15 @@ import {
 import { normalizeCountryCode } from "../shared/countries.js";
 import { makeChatId, createChatRecord, applyMessageEvent, toggleMessageHighlight } from "./protocol.js";
 import { formatCountryGlance } from "../shared/country-meta.js";
+import {
+  TRANSLATOR_PRESETS,
+  SUPPORTED_LANGUAGES,
+  getDefaultLanguageForCountry,
+  normalizeTranslatorConfig,
+  getOriginPattern,
+  shouldSkipTranslation,
+  translateViaOpenAI
+} from "../shared/translator.js";
 
 // In-memory draft cache for chats not yet persisted (e.g. 0-msg pairings before first message).
 // Also survives normal chatting; if SW sleeps mid-chat, persisted chats are reloaded from IndexedDB seamlessly.
@@ -77,15 +86,46 @@ function broadcast(message, includeContentTabs = false) {
     // No extension UI pages currently open — safe to ignore.
   });
   if (includeContentTabs) {
+    // Extension UI pages (journal.html) may see the full settings, including the API
+    // key, so Settings can display and edit it. Content scripts never get the key.
+    const contentMessage =
+      message?.type === "SETTINGS_UPDATED" && message.settings
+        ? { ...message, settings: sanitizeSettingsForContent(message.settings) }
+        : message;
     chrome.tabs.query({ url: "https://twostrangers.xyz/*" }, (tabs) => {
       for (const tab of tabs || []) {
-        if (tab.id) chrome.tabs.sendMessage(tab.id, message).catch(() => {});
+        if (tab.id) chrome.tabs.sendMessage(tab.id, contentMessage).catch(() => {});
       }
     });
   }
 }
 
+/**
+ * SECURITY: everything the HUD (content script) receives goes through here, so the
+ * translator API key can never reach the page. Also pre-computes `configured` so
+ * bridge.js never has to know which presets require a key.
+ */
+function sanitizeSettingsForContent(settings) {
+  const cfg = normalizeTranslatorConfig(settings?.translator);
+  const preset = TRANSLATOR_PRESETS[cfg.provider] || TRANSLATOR_PRESETS.ollama_cloud;
+  const configured =
+    cfg.provider === "chrome"
+      ? true
+      : Boolean(cfg.baseUrl && cfg.model && (!preset.requiresKey || cfg.apiKey));
+  return {
+    ...settings,
+    translator: {
+      provider: cfg.provider,
+      providerLabel: preset.label,
+      model: cfg.model,
+      myLanguage: cfg.myLanguage,
+      configured
+    }
+  };
+}
+
 function toHudState(chat, settings, glance = null) {
+  const exposedSettings = sanitizeSettingsForContent(settings);
   if (!chat) {
     return {
       chatId: null,
@@ -98,7 +138,8 @@ function toHudState(chat, settings, glance = null) {
       tags: [],
       ended: false,
       glance: null,
-      settings
+      languages: SUPPORTED_LANGUAGES,
+      settings: exposedSettings
     };
   }
   return {
@@ -112,7 +153,8 @@ function toHudState(chat, settings, glance = null) {
     tags: chat.tags || [],
     ended: Boolean(chat.endedAt),
     glance: glance || null,
-    settings
+    languages: SUPPORTED_LANGUAGES,
+    settings: exposedSettings
   };
 }
 
@@ -125,7 +167,10 @@ async function buildHudState(chat, settings) {
   } catch {
     priorCount = 0;
   }
-  return toHudState(chat, settings, formatCountryGlance(chat.country, priorCount));
+  return toHudState(chat, settings, {
+    ...formatCountryGlance(chat.country, priorCount),
+    lang: getDefaultLanguageForCountry(chat.country)
+  });
 }
 
 async function loadOrCreateChat(chatId, fallbackMeta) {
@@ -495,6 +540,70 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           await clearAllData();
           broadcast({ type: "DB_RELOAD" });
           sendResponse({ ok: true });
+          break;
+        }
+        case "TRANSLATE_TEXT": {
+          const { text, targetLang, sourceLang = "auto", context = [] } = msg;
+          const settings = await getSettings();
+          const cfg = normalizeTranslatorConfig(settings.translator);
+
+          if (cfg.provider === "chrome") {
+            sendResponse({ ok: false, useChromeApi: true, error: "Chrome on-device translator runs in page" });
+            break;
+          }
+          if (shouldSkipTranslation(text, targetLang)) {
+            sendResponse({ ok: true, translated: text, skipped: true });
+            break;
+          }
+
+          // Optional host permission: the model endpoint is only reachable once the
+          // user grants it from Settings ("Save & Test").
+          const origin = getOriginPattern(cfg.baseUrl);
+          if (origin && chrome.permissions?.contains) {
+            const hasPerm = await chrome.permissions.contains({ origins: [origin] });
+            if (!hasPerm) {
+              sendResponse({
+                ok: false,
+                needsPermission: true,
+                origin,
+                error: `Grant access to ${origin} in Journal Settings (Save & Test)`
+              });
+              break;
+            }
+          }
+
+          const res = await translateViaOpenAI({ config: cfg, text, targetLang, sourceLang, context });
+          sendResponse({ ok: true, translated: res.translated, model: res.model });
+          break;
+        }
+        case "TEST_TRANSLATOR": {
+          const cfg = normalizeTranslatorConfig(msg.config);
+          if (cfg.provider === "chrome") {
+            sendResponse({ ok: true, sample: "Chrome on-device mode selected", model: "chrome-on-device" });
+            break;
+          }
+
+          const origin = getOriginPattern(cfg.baseUrl);
+          if (origin && chrome.permissions?.contains) {
+            const hasPerm = await chrome.permissions.contains({ origins: [origin] });
+            if (!hasPerm) {
+              sendResponse({
+                ok: false,
+                needsPermission: true,
+                origin,
+                error: `Grant access to ${origin} in Journal Settings (Save & Test)`
+              });
+              break;
+            }
+          }
+
+          const res = await translateViaOpenAI({
+            config: cfg,
+            text: "Hey! Nice to meet you, how is your day going?",
+            targetLang: cfg.myLanguage === "es" ? "fr" : "es",
+            sourceLang: "en"
+          });
+          sendResponse({ ok: true, sample: res.translated, model: res.model });
           break;
         }
         default:
