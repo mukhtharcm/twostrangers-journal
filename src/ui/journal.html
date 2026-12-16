@@ -524,6 +524,14 @@
             <span>Your language</span>
             <select id="tr-mylang"></select>
           </label>
+          <label class="tr-field">
+            <span>Auto-translate my outgoing messages</span>
+            <select id="tr-outgoing-mode">
+              <option value="off">Off (manual shortcut only)</option>
+              <option value="first">First message in each chat</option>
+              <option value="all">All outgoing messages</option>
+            </select>
+          </label>
         </div>
         <div class="tr-actions">
           <button type="button" class="chip-btn tr-primary" id="tr-save-test">Save &amp; Test</button>
@@ -538,7 +546,7 @@
       <div class="setting-row">
         <div>
           <b>Check for updates</b>
-          <p>You're on <span id="update-current">v1.2.3</span>. Nothing is sent until you press the button</p>
+          <p>You're on <span id="update-current">v1.3.0</span>. Nothing is sent until you press the button</p>
         </div>
         <button type="button" class="chip-btn" id="update-check">Check now</button>
       </div>

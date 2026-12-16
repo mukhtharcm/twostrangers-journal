@@ -75,6 +75,7 @@ test("DEFAULT_SETTINGS.translator ships clean Ollama Cloud defaults", () => {
   assert.equal(tr.baseUrl, "https://ollama.com/v1");
   assert.equal(tr.apiKey, "");
   assert.equal(tr.myLanguage, "en");
+  assert.equal(tr.autoTranslateOutgoing, "off");
 });
 
 test("DEFAULT_SETTINGS.translator is a private copy of DEFAULT_TRANSLATOR_SETTINGS", () => {
@@ -121,6 +122,26 @@ test("manifest.json is valid JSON and requests optional host permissions", () =>
   assert.ok(
     manifest.permissions.includes("storage"),
     "storage permission stays (settings live in IndexedDB)"
+  );
+});
+
+test("service worker exposes autoTranslateOutgoing to content scripts without the API key", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/background/service-worker.js", import.meta.url)),
+    "utf8"
+  );
+  const fnStart = source.indexOf("function sanitizeSettingsForContent(");
+  assert.ok(fnStart >= 0, "sanitizeSettingsForContent must exist");
+  const fnEnd = source.indexOf("\nfunction ", fnStart + 10);
+  const body = source.slice(fnStart, fnEnd > fnStart ? fnEnd : undefined);
+  const retStart = body.indexOf("translator: {");
+  assert.ok(retStart >= 0, "sanitized translator object must exist");
+  const retBody = body.slice(retStart, body.indexOf("}", retStart) + 1);
+  assert.ok(retBody.includes("autoTranslateOutgoing: cfg.autoTranslateOutgoing"));
+  assert.equal(/\bapiKey\b/.test(retBody), false, "sanitized translator must never include apiKey");
+  assert.ok(
+    source.includes('case "SET_TRANSLATOR_OUTGOING_MODE"'),
+    "dedicated outgoing-mode handler must exist"
   );
 });
 

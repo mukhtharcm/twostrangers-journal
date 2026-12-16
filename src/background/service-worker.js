@@ -119,6 +119,7 @@ function sanitizeSettingsForContent(settings) {
       providerLabel: preset.label,
       model: cfg.model,
       myLanguage: cfg.myLanguage,
+      autoTranslateOutgoing: cfg.autoTranslateOutgoing,
       configured
     }
   };
@@ -527,6 +528,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const settings = await saveSettings(msg.settings || {});
           broadcast({ type: "SETTINGS_UPDATED", settings }, true);
           sendResponse({ ok: true, settings });
+          break;
+        }
+        case "SET_TRANSLATOR_OUTGOING_MODE": {
+          const mode = typeof msg.mode === "string" ? msg.mode.trim().toLowerCase() : "";
+          if (!["off", "first", "all"].includes(mode)) {
+            sendResponse({ ok: false, error: "Invalid autoTranslateOutgoing mode" });
+            break;
+          }
+          const current = await getSettings();
+          const settings = await saveSettings({
+            translator: { ...current.translator, autoTranslateOutgoing: mode }
+          });
+          broadcast({ type: "SETTINGS_UPDATED", settings }, true);
+          // Never return the API key to the requesting content script.
+          sendResponse({ ok: true, mode, settings: sanitizeSettingsForContent(settings) });
           break;
         }
         case "IMPORT_BACKUP": {

@@ -83,6 +83,10 @@
   let selectedPeerLang = "en";
   let lastOriginalDraft = null;
   let draftTranslating = false;
+  let autoSendInFlight = false;
+  let bypassAutoTranslateSend = false;
+  let firstOutgoingSent = false;
+  let autoTranslateFailure = null;
   const translatedNodes = new WeakSet();
   const onDeviceTranslators = new Map();
   const pendingOutgoingOriginals = new Map();
@@ -525,6 +529,8 @@
       translateOpen = false;
       autoTranslate = false;
       lastOriginalDraft = null;
+      firstOutgoingSent = false;
+      autoTranslateFailure = null;
     } else if (dir === "out" && (payload.t === "next" || payload.t === "report")) {
       flushPendingMeta();
       if (typeof payload.near === "boolean") ctx.nearMode = payload.near;
@@ -540,9 +546,15 @@
       translateOpen = false;
       autoTranslate = false;
       lastOriginalDraft = null;
+      firstOutgoingSent = false;
+      autoTranslateFailure = null;
       dispatchWsEvent({ dir, ts, payload }, snapCtx);
       return;
-    } else if (payload.t === "m" && Number.isFinite(Number(payload.n)) && (payload.x || payload.f)) {
+    } else if (dir === "out" && payload.t === "m") {
+      const outChatId = payload.i ? makeChatId(ctx.sessionKey, payload.i) : ctx.activeChatId;
+      if (outChatId && outChatId === ctx.activeChatId) firstOutgoingSent = true;
+    }
+    if (payload.t === "m" && Number.isFinite(Number(payload.n)) && (payload.x || payload.f)) {
       const isMe = dir === "out" || Boolean(payload.me);
       const n = Number(payload.n);
       const chatId = payload.i ? makeChatId(ctx.sessionKey, payload.i) : ctx.activeChatId;
@@ -588,6 +600,8 @@
     window.removeEventListener("message", onWindowMessage);
     window.removeEventListener("pagehide", flushPendingMeta);
     document.removeEventListener("keydown", onTranslateHotkey, true);
+    document.removeEventListener("keydown", onOutgoingKeydown, true);
+    document.removeEventListener("click", onOutgoingSendClick, true);
     try { headerMq?.removeEventListener?.("change", onHeaderResize); } catch {}
     try { chrome.runtime.onMessage.removeListener(onRuntimeMessage); } catch {}
     if (hostEl) {
@@ -605,6 +619,8 @@
     hudState = { ...hudState, ...next };
     if (chatChanged) {
       translateOpen = false;
+      firstOutgoingSent = false;
+      autoTranslateFailure = null;
       // Never carry an auto-translate session into the next stranger's chat.
       autoTranslate = false;
       lastOriginalDraft = null;
@@ -760,6 +776,8 @@
         .btn:disabled { opacity: 0.35; cursor: default; }
         .btn.starred { color: var(--star); }
         .btn.active { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+        .btn.working { opacity: 1; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+        .btn.failed { opacity: 1; color: var(--star); }
         .btn.journal { color: var(--ink); padding: 0 10px; }
         .btn svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
         .btn.starred svg { fill: currentColor; }
@@ -1042,6 +1060,14 @@
             <span>Their language</span>
             <select id="tr-lang"></select>
           </label>
+          <label class="tr-row">
+            <span>Auto-send translated</span>
+            <select id="tr-outgoing-mode">
+              <option value="off">Off</option>
+              <option value="first">1st msg</option>
+              <option value="all">All msgs</option>
+            </select>
+          </label>
           <label class="tr-check">
             <input type="checkbox" id="tr-auto" />
             <span>Auto-translate incoming messages</span>
@@ -1095,6 +1121,7 @@
       trPop: shadow.getElementById("tr-pop"),
       trProviderBadge: shadow.getElementById("tr-provider-badge"),
       trLang: shadow.getElementById("tr-lang"),
+      trOutgoingMode: shadow.getElementById("tr-outgoing-mode"),
       trAuto: shadow.getElementById("tr-auto"),
       trDraftBtn: shadow.getElementById("tr-draft-btn"),
       trUndoBtn: shadow.getElementById("tr-undo-btn"),
@@ -1195,6 +1222,36 @@
       renderHud(false);
     });
 
+    els.trOutgoingMode.addEventListener("change", () => {
+      const raw = els.trOutgoingMode.value;
+      const mode = raw === "first" || raw === "all" ? raw : "off";
+      if (hudState.settings?.translator) {
+        hudState.settings = {
+          ...hudState.settings,
+          translator: { ...hudState.settings.translator, autoTranslateOutgoing: mode }
+        };
+      }
+      autoTranslateFailure = null;
+      if (els.trBtn) els.trBtn.classList.remove("failed");
+      renderHud(false);
+      setTranslateStatus(
+        mode === "off"
+          ? "Outgoing auto-translate off"
+          : mode === "first"
+            ? "Auto-translating first message in each chat"
+            : "Auto-translating all outgoing messages"
+      );
+      sendBg({ type: "SET_TRANSLATOR_OUTGOING_MODE", mode }).then((res) => {
+        if (!alive) return;
+        if (res?.ok && res.settings) {
+          hudState.settings = res.settings;
+          renderHud(false);
+        } else if (res && !res.ok) {
+          setTranslateStatus(res.error || "Could not save outgoing mode");
+        }
+      });
+    });
+
     els.trAuto.addEventListener("change", () => {
       autoTranslate = Boolean(els.trAuto.checked);
       renderHud(false);
@@ -1257,6 +1314,8 @@
     els.trPop.addEventListener("keydown", (e) => e.stopPropagation());
 
     document.addEventListener("keydown", onTranslateHotkey, true);
+    document.addEventListener("keydown", onOutgoingKeydown, true);
+    document.addEventListener("click", onOutgoingSendClick, true);
 
     if (!headerMq) {
       try {
@@ -1322,6 +1381,266 @@
 
   function peerLanguage() {
     return selectedPeerLang || "en";
+  }
+
+  function outgoingMode() {
+    const raw = translatorSettings().autoTranslateOutgoing;
+    return raw === "first" || raw === "all" ? raw : "off";
+  }
+
+  function normalizeLangCode(raw) {
+    const code = String(raw ?? "").trim();
+    if (!code) return "";
+    return code.toLowerCase().replace(/_/g, "-").split("-")[0] || "";
+  }
+
+  const OUTGOING_URL_PATTERN = /\b(?:https?:\/\/|www\.)[^\s<>"']+/gi;
+  const OUTGOING_UNIVERSAL_TOKENS = new Set([
+    "ok", "okay", "lol", "lmao", "haha", "hehe", "hmm", "bruh", "bro", "hi", "hey",
+    "bye", "yo", "ty", "thx", "np", "idk", "wtf", "omg", "fr", "tbh", "gn", "gm",
+    "yup", "yep", "nah", "no", "yes"
+  ]);
+
+  /** Mirrors shouldSkipTranslation() in translator.js for synchronous send gating. */
+  function shouldSkipOutgoingTranslation(text, targetLangCode) {
+    const raw = String(text ?? "").trim();
+    if (!raw) return true;
+    const withoutUrls = raw.replace(OUTGOING_URL_PATTERN, " ").trim();
+    const letters = withoutUrls.match(/\p{L}/gu) || [];
+    if (letters.length <= 1) return true;
+    if (normalizeLangCode(targetLangCode) === "en") {
+      const token = withoutUrls.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+      if (OUTGOING_UNIVERSAL_TOKENS.has(token)) return true;
+      if (/^h(ah)+a?$/.test(token)) return true;
+    }
+    return false;
+  }
+
+  /** Mirrors shouldAutoTranslateOutgoing() in translator.js. */
+  function shouldAutoTranslateOutgoingLocal({
+    mode,
+    hasSentFirst = false,
+    configured = false,
+    myLanguage = "en",
+    peerLanguage = "",
+    text = "",
+    alreadyTranslated = false
+  } = {}) {
+    if (!configured) return false;
+    if (alreadyTranslated) return false;
+    const normalizedMode = String(mode ?? "").trim().toLowerCase();
+    if (normalizedMode === "first") {
+      if (hasSentFirst) return false;
+    } else if (normalizedMode !== "all") {
+      return false;
+    }
+    const peerRaw = String(peerLanguage ?? "").trim();
+    if (!peerRaw) return false;
+    const mine = normalizeLangCode(myLanguage) || "en";
+    const peer = normalizeLangCode(peerRaw) || "en";
+    if (peer === mine) return false;
+    if (shouldSkipOutgoingTranslation(text, peer)) return false;
+    return true;
+  }
+
+  function draftAlreadyTranslated(text) {
+    const draft = String(text ?? "").trim();
+    if (!draft) return false;
+    return Boolean(
+      lastTranslatedPair &&
+        Date.now() - lastTranslatedPair.ts < 120000 &&
+        draft === lastTranslatedPair.translated
+    );
+  }
+
+  function setAutoTranslateBusy(on) {
+    if (!els?.trBtn) return;
+    els.trBtn.classList.toggle("working", Boolean(on));
+    if (on) els.trBtn.setAttribute("aria-busy", "true");
+    else els.trBtn.removeAttribute("aria-busy");
+  }
+
+  function triggerSiteSend(box) {
+    const prevBypass = bypassAutoTranslateSend;
+    bypassAutoTranslateSend = true;
+    try {
+      const sendBtn = document.getElementById("send");
+      const form = box?.closest?.("form") || document.getElementById("say");
+      if (sendBtn && sendBtn.isConnected !== false) {
+        sendBtn.click();
+        return;
+      }
+      if (form && typeof form.requestSubmit === "function") {
+        form.requestSubmit();
+        return;
+      }
+      box.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          code: "Enter",
+          keyCode: 13,
+          which: 13,
+          bubbles: true,
+          cancelable: true
+        })
+      );
+    } finally {
+      bypassAutoTranslateSend = prevBypass;
+    }
+  }
+
+  function autoTranslateAndSend(box, triggerSource) {
+    if (!alive || !box) return;
+    if (autoSendInFlight || draftTranslating) return;
+    const chatIdAtStart = hudState.chatId;
+    const pairIdAtStart = ctx.activePairId;
+    if (!chatIdAtStart || hudState.ended) return;
+    const original = box.value;
+
+    autoSendInFlight = true;
+    draftTranslating = true;
+    autoTranslateFailure = null;
+    if (els?.trBtn) els.trBtn.classList.remove("failed");
+    setAutoTranslateBusy(true);
+    if (els?.trDraftBtn) {
+      els.trDraftBtn.disabled = true;
+      els.trDraftBtn.textContent = "Translating…";
+    }
+    setTranslateStatus("Translating…");
+
+    requestTranslation(
+      original,
+      peerLanguage(),
+      myLanguageCode(),
+      getRecentContext(10),
+      getActiveDraftReplyQuote()
+    )
+      .then((res) => {
+        if (!alive) return;
+        const aborted =
+          hudState.chatId !== chatIdAtStart ||
+          hudState.ended ||
+          ctx.activePairId !== pairIdAtStart ||
+          (ctx.activeChatId && ctx.activeChatId !== chatIdAtStart);
+        if (aborted) {
+          setTranslateStatus("");
+          return;
+        }
+        const currentBox = document.getElementById("text") || box;
+        if (!currentBox || currentBox.value !== original) {
+          setTranslateStatus("Draft changed — not auto-translated");
+          return;
+        }
+        if (!res?.ok || !res.translated) {
+          autoTranslateFailure = { chatId: chatIdAtStart, original };
+          if (els?.trBtn) els.trBtn.classList.add("failed");
+          setTranslateStatus("Auto-translate failed — press Enter again to send original");
+          return;
+        }
+        const translated = String(res.translated);
+        rememberOutgoingOriginal(translated, original);
+        currentBox.value = translated;
+        currentBox.dispatchEvent(new Event("input", { bubbles: true }));
+        currentBox.focus();
+        try {
+          currentBox.setSelectionRange(currentBox.value.length, currentBox.value.length);
+        } catch {}
+        setTranslateStatus("Translated ✓ — sending…");
+        triggerSiteSend(currentBox, triggerSource);
+        if (!currentBox.value.trim()) firstOutgoingSent = true;
+        setTranslateStatus("Sent translated ✓");
+      })
+      .catch(() => {
+        if (!alive) return;
+        autoTranslateFailure = { chatId: chatIdAtStart, original };
+        if (els?.trBtn) els.trBtn.classList.add("failed");
+        setTranslateStatus("Auto-translate failed — press Enter again to send original");
+      })
+      .finally(() => {
+        autoSendInFlight = false;
+        draftTranslating = false;
+        setAutoTranslateBusy(false);
+        if (els?.trDraftBtn) {
+          els.trDraftBtn.disabled = !hudState.chatId;
+          els.trDraftBtn.textContent = `Translate my draft (${TR_SHORTCUT_LABEL})`;
+        }
+      });
+  }
+
+  function handleOutgoingIntent(e, box, source) {
+    if (!alive || bypassAutoTranslateSend || !box) return false;
+    if (!hudState.chatId || hudState.ended) return false;
+    const original = String(box.value ?? "");
+    if (!original.trim()) return false;
+
+    if (autoSendInFlight) {
+      e.preventDefault();
+      if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+      return true;
+    }
+
+    const mode = outgoingMode();
+    if (mode === "off") return false;
+
+    if (draftTranslating) {
+      e.preventDefault();
+      if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+      return true;
+    }
+
+    if (
+      autoTranslateFailure &&
+      autoTranslateFailure.chatId === hudState.chatId &&
+      autoTranslateFailure.original === original
+    ) {
+      autoTranslateFailure = null;
+      if (els?.trBtn) els.trBtn.classList.remove("failed");
+      setTranslateStatus("");
+      return false;
+    }
+
+    const should = shouldAutoTranslateOutgoingLocal({
+      mode,
+      hasSentFirst: firstOutgoingSent,
+      configured: Boolean(translatorSettings().configured),
+      myLanguage: myLanguageCode(),
+      peerLanguage: peerLanguage(),
+      text: original,
+      alreadyTranslated: draftAlreadyTranslated(original)
+    });
+    if (!should) return false;
+
+    e.preventDefault();
+    if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+    autoTranslateAndSend(box, source);
+    return true;
+  }
+
+  function onOutgoingKeydown(e) {
+    if (!alive || !e) return;
+    const box = e.target;
+    if (!box || box.id !== "text") return;
+    if (e.key !== "Enter" || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.isComposing || e.keyCode === 229) return;
+    handleOutgoingIntent(e, box, "keydown");
+  }
+
+  function onOutgoingSendClick(e) {
+    if (!alive || !e || bypassAutoTranslateSend) return;
+    const target = e.target;
+    if (!target || typeof target.closest !== "function") return;
+    const box = document.getElementById("text");
+    if (!box) return;
+    let isSend = Boolean(target.closest("#send"));
+    if (!isSend) {
+      const form = box.closest?.("form") || document.getElementById("say");
+      if (form) {
+        const btn = target.closest("button");
+        if (btn && btn.type === "submit" && form.contains(btn)) isSend = true;
+      }
+    }
+    if (!isSend) return;
+    handleOutgoingIntent(e, box, "click");
   }
 
   function languageList() {
@@ -1587,6 +1906,7 @@
     els.trLang.value = selectedPeerLang;
 
     els.trAuto.checked = autoTranslate;
+    els.trOutgoingMode.value = outgoingMode();
     els.trDraftBtn.disabled = draftTranslating || !hudState.chatId;
   }
 
@@ -1763,7 +2083,7 @@
     els.pop.hidden = !popoverOpen;
     els.openersPop.hidden = !openersOpen;
     els.glancePop.hidden = !(glanceOpen && canShowGlance);
-    els.trBtn.classList.toggle("active", translateOpen || autoTranslate);
+    els.trBtn.classList.toggle("active", translateOpen || autoTranslate || outgoingMode() !== "off");
     els.trPop.hidden = !(translateOpen && hasChat);
     if (translateOpen && hasChat) renderTranslatePopover();
 

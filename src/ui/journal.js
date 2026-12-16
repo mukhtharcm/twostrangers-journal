@@ -2211,6 +2211,7 @@ const TR_BASEURL = () => el("tr-baseurl");
 const TR_APIKEY = () => el("tr-apikey");
 const TR_MODEL = () => el("tr-model");
 const TR_MYLANG = () => el("tr-mylang");
+const TR_OUTGOING_MODE = () => el("tr-outgoing-mode");
 const TR_RESULT = () => el("tr-test-result");
 
 function setTranslatorResult(message, cls = "") {
@@ -2258,6 +2259,8 @@ function populateTranslatorForm() {
   TR_APIKEY().value = cfg.apiKey || "";
   TR_MODEL().value = cfg.model || "";
   fillLanguageSelect(TR_MYLANG(), cfg.myLanguage);
+  TR_OUTGOING_MODE().value = cfg.autoTranslateOutgoing || "off";
+  if (!TR_OUTGOING_MODE().value) TR_OUTGOING_MODE().value = "off";
 
   el("tr-hint").textContent = "";
   clearTranslatorResult();
@@ -2296,7 +2299,8 @@ function readTranslatorForm() {
     baseUrl: onDevice ? "" : TR_BASEURL().value,
     apiKey: onDevice ? "" : TR_APIKEY().value,
     model: onDevice ? "" : TR_MODEL().value,
-    myLanguage: TR_MYLANG().value
+    myLanguage: TR_MYLANG().value,
+    autoTranslateOutgoing: TR_OUTGOING_MODE().value
   });
 }
 

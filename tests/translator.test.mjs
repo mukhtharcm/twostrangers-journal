@@ -11,6 +11,8 @@ import {
   getLanguageInfo,
   getDefaultLanguageForCountry,
   normalizeTranslatorConfig,
+  shouldAutoTranslateOutgoing,
+  AUTO_TRANSLATE_OUTGOING_MODES,
   buildCompletionsUrl,
   getOriginPattern,
   stripReasoningTags,
@@ -111,7 +113,8 @@ test("DEFAULT_TRANSLATOR_SETTINGS points at Ollama Cloud and English", () => {
     baseUrl: "https://ollama.com/v1",
     apiKey: "",
     model: "deepseek-v3.2",
-    myLanguage: "en"
+    myLanguage: "en",
+    autoTranslateOutgoing: "off"
   });
   // Mutating the export must not be possible to rely on elsewhere: copies are what matter.
   const copy = { ...DEFAULT_TRANSLATOR_SETTINGS };
@@ -289,6 +292,107 @@ test("normalizeTranslatorConfig normalizes myLanguage", () => {
   assert.equal(normalizeTranslatorConfig({ myLanguage: "pt_BR" }).myLanguage, "pt");
   assert.equal(normalizeTranslatorConfig({ myLanguage: "" }).myLanguage, "en");
   assert.equal(normalizeTranslatorConfig({ myLanguage: null }).myLanguage, "en");
+});
+
+test("normalizeTranslatorConfig validates autoTranslateOutgoing", () => {
+  assert.deepEqual(AUTO_TRANSLATE_OUTGOING_MODES, ["off", "first", "all"]);
+  assert.equal(normalizeTranslatorConfig().autoTranslateOutgoing, "off");
+  assert.equal(normalizeTranslatorConfig({ autoTranslateOutgoing: "off" }).autoTranslateOutgoing, "off");
+  assert.equal(normalizeTranslatorConfig({ autoTranslateOutgoing: "first" }).autoTranslateOutgoing, "first");
+  assert.equal(normalizeTranslatorConfig({ autoTranslateOutgoing: "all" }).autoTranslateOutgoing, "all");
+  assert.equal(normalizeTranslatorConfig({ autoTranslateOutgoing: " ALL " }).autoTranslateOutgoing, "all");
+  assert.equal(normalizeTranslatorConfig({ autoTranslateOutgoing: "FIRST" }).autoTranslateOutgoing, "first");
+});
+
+test("normalizeTranslatorConfig falls back to off for invalid autoTranslateOutgoing", () => {
+  for (const bad of ["", "yes", "on", "true", "sometimes", 42, null, undefined, {}]) {
+    assert.equal(
+      normalizeTranslatorConfig({ autoTranslateOutgoing: bad }).autoTranslateOutgoing,
+      "off",
+      `expected ${JSON.stringify(bad)} to fall back to off`
+    );
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Outgoing auto-translate gate
+// ---------------------------------------------------------------------------
+
+const autoBase = {
+  mode: "all",
+  hasSentFirst: false,
+  configured: true,
+  myLanguage: "en",
+  peerLanguage: "es",
+  text: "Hello, how are you?",
+  alreadyTranslated: false
+};
+
+test("shouldAutoTranslateOutgoing allows mode all for configured, differing languages", () => {
+  assert.equal(shouldAutoTranslateOutgoing(autoBase), true);
+  assert.equal(shouldAutoTranslateOutgoing({ ...autoBase, hasSentFirst: true }), true);
+});
+
+test("shouldAutoTranslateOutgoing handles mode first", () => {
+  assert.equal(shouldAutoTranslateOutgoing({ ...autoBase, mode: "first" }), true);
+  assert.equal(
+    shouldAutoTranslateOutgoing({ ...autoBase, mode: "first", hasSentFirst: true }),
+    false
+  );
+});
+
+test("shouldAutoTranslateOutgoing is off when mode is off or invalid", () => {
+  assert.equal(shouldAutoTranslateOutgoing({ ...autoBase, mode: "off" }), false);
+  assert.equal(shouldAutoTranslateOutgoing({ ...autoBase, mode: "" }), false);
+  assert.equal(shouldAutoTranslateOutgoing({ ...autoBase, mode: "bogus" }), false);
+  assert.equal(shouldAutoTranslateOutgoing(), false);
+});
+
+test("shouldAutoTranslateOutgoing requires a configured translator", () => {
+  assert.equal(shouldAutoTranslateOutgoing({ ...autoBase, configured: false }), false);
+});
+
+test("shouldAutoTranslateOutgoing skips when peer and my language match", () => {
+  assert.equal(shouldAutoTranslateOutgoing({ ...autoBase, myLanguage: "en", peerLanguage: "en" }), false);
+  assert.equal(shouldAutoTranslateOutgoing({ ...autoBase, myLanguage: "EN-us", peerLanguage: "en" }), false);
+  assert.equal(shouldAutoTranslateOutgoing({ ...autoBase, myLanguage: "pt_BR", peerLanguage: "pt-PT" }), false);
+  assert.equal(shouldAutoTranslateOutgoing({ ...autoBase, peerLanguage: "" }), false);
+  assert.equal(shouldAutoTranslateOutgoing({ ...autoBase, myLanguage: "es", peerLanguage: "en" }), true);
+});
+
+test("shouldAutoTranslateOutgoing skips already translated drafts", () => {
+  assert.equal(shouldAutoTranslateOutgoing({ ...autoBase, alreadyTranslated: true }), false);
+});
+
+test("shouldAutoTranslateOutgoing skips empty, emoji, URL and number-only drafts", () => {
+  for (const text of ["", "   ", "😀😀", "🔥", "https://example.com", "123456", "+1 (555) 010-9999"]) {
+    assert.equal(
+      shouldAutoTranslateOutgoing({ ...autoBase, text }),
+      false,
+      `expected ${JSON.stringify(text)} to be skipped`
+    );
+  }
+});
+
+test("shouldAutoTranslateOutgoing skips universal English tokens when target is English", () => {
+  assert.equal(
+    shouldAutoTranslateOutgoing({
+      ...autoBase,
+      myLanguage: "es",
+      peerLanguage: "en",
+      text: "ok"
+    }),
+    false
+  );
+  assert.equal(
+    shouldAutoTranslateOutgoing({
+      ...autoBase,
+      myLanguage: "es",
+      peerLanguage: "en",
+      text: "Are we still meeting today?"
+    }),
+    true
+  );
 });
 
 // ---------------------------------------------------------------------------
