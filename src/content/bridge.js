@@ -601,7 +601,6 @@
     window.removeEventListener("pagehide", flushPendingMeta);
     document.removeEventListener("keydown", onTranslateHotkey, true);
     document.removeEventListener("keydown", onOutgoingKeydown, true);
-    document.removeEventListener("beforeinput", onOutgoingBeforeInput, true);
     document.removeEventListener("click", onOutgoingSendClick, true);
     try { headerMq?.removeEventListener?.("change", onHeaderResize); } catch {}
     try { chrome.runtime.onMessage.removeListener(onRuntimeMessage); } catch {}
@@ -1316,7 +1315,6 @@
 
     document.addEventListener("keydown", onTranslateHotkey, true);
     document.addEventListener("keydown", onOutgoingKeydown, true);
-    document.addEventListener("beforeinput", onOutgoingBeforeInput, true);
     document.addEventListener("click", onOutgoingSendClick, true);
 
     if (!headerMq) {
@@ -1625,14 +1623,6 @@
     if (e.key !== "Enter" || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.isComposing || e.keyCode === 229) return;
     handleOutgoingIntent(e, box, "keydown");
-  }
-
-  function onOutgoingBeforeInput(e) {
-    if (!alive || !e) return;
-    if (e.inputType !== "insertLineBreak" && e.inputType !== "insertParagraph") return;
-    const box = e.target;
-    if (!box || box.id !== "text") return;
-    handleOutgoingIntent(e, box, "beforeinput");
   }
 
   function onOutgoingSendClick(e) {
