@@ -68,12 +68,15 @@ export const TRANSLATOR_PRESETS = {
   }
 };
 
+export const AUTO_TRANSLATE_OUTGOING_MODES = ["off", "first", "all"];
+
 export const DEFAULT_TRANSLATOR_SETTINGS = {
   provider: "ollama_cloud",
   baseUrl: "https://ollama.com/v1",
   apiKey: "",
   model: "deepseek-v3.2",
-  myLanguage: "en"
+  myLanguage: "en",
+  autoTranslateOutgoing: "off"
 };
 
 export const SUPPORTED_LANGUAGES = [
@@ -256,13 +259,54 @@ export function normalizeTranslatorConfig(raw) {
 
   const model = asString(merged.model).trim() || asString(preset.defaultModel).trim();
 
+  const rawOutgoing = asString(merged.autoTranslateOutgoing).trim().toLowerCase();
+  const autoTranslateOutgoing = AUTO_TRANSLATE_OUTGOING_MODES.includes(rawOutgoing)
+    ? rawOutgoing
+    : DEFAULT_TRANSLATOR_SETTINGS.autoTranslateOutgoing;
+
   return {
     provider,
     baseUrl,
     apiKey: asString(merged.apiKey).trim(),
     model,
-    myLanguage: normalizeLanguageCode(merged.myLanguage, DEFAULT_TRANSLATOR_SETTINGS.myLanguage)
+    myLanguage: normalizeLanguageCode(merged.myLanguage, DEFAULT_TRANSLATOR_SETTINGS.myLanguage),
+    autoTranslateOutgoing
   };
+}
+
+/**
+ * Pure gate for auto-translating an outgoing draft before it is sent.
+ * Returns true only when translation should run: configured, mode allows it, the
+ * peer's language differs from mine, the draft has translatable text, and the
+ * draft was not already translated manually (Option+T / Alt+T).
+ */
+export function shouldAutoTranslateOutgoing({
+  mode,
+  hasSentFirst = false,
+  configured = false,
+  myLanguage = "en",
+  peerLanguage = "",
+  text = "",
+  alreadyTranslated = false
+} = {}) {
+  if (!configured) return false;
+  if (alreadyTranslated) return false;
+
+  const normalizedMode = asString(mode).trim().toLowerCase();
+  if (normalizedMode === "first") {
+    if (hasSentFirst) return false;
+  } else if (normalizedMode !== "all") {
+    return false;
+  }
+
+  const peerRaw = asString(peerLanguage).trim();
+  if (!peerRaw) return false;
+  const mine = normalizeLanguageCode(myLanguage, "en");
+  const peer = normalizeLanguageCode(peerRaw, "en");
+  if (peer === mine) return false;
+
+  if (shouldSkipTranslation(text, peer)) return false;
+  return true;
 }
 
 /** `https://ollama.com/v1` -> `https://ollama.com/v1/chat/completions` (idempotent). */
